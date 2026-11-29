@@ -9,10 +9,10 @@
 //   NVIDIA_API_KEY = ...
 //   SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY = (verificação de banners do ConTATOs)
 // API OpenAI-compatible da NVIDIA (integrate.api.nvidia.com, endpoint
-// /v1/chat/completions) usando o modelo Meta Muse Glimmer 30B — denso, rápido,
-// multimodal (texto + imagem), feito para agentes (tool calling) e com raciocínio
-// ajustável por reasoning_effort (low | medium | high | xhigh).
-// Contexto TOTAL (entrada + saída) de ~131K tokens.
+// /v1/chat/completions) usando NVIDIA Nemotron 3.5 Super VL 120B A12B —
+// modelo multimodal para raciocínio, programação, documentos e agentes (tool calling).
+// Aceita texto, imagens e vídeo; contexto de até 1M tokens.
+// Na API hospedada, a geração por chamada aceita até 131072 tokens.
 // Variáveis opcionais no Render: MODEL_ID e NVIDIA_ENDPOINT (para trocar
 // de provedor sem mexer no código).
 // ============================================================
@@ -24,8 +24,8 @@ import net from 'net';
 
 const NVIDIA_ENDPOINT = process.env.NVIDIA_ENDPOINT || 'https://integrate.api.nvidia.com/v1/chat/completions';
 // ID oficial no NVIDIA Build (env MODEL_ID troca, se precisar).
-const MODEL = process.env.MODEL_ID || 'meta/muse-glimmer-30b';
-// O Muse Glimmer enxerga imagens: a verificação de banner usa o mesmo modelo.
+const MODEL = process.env.MODEL_ID || 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+// O Nemotron Super VL enxerga imagens: a verificação de banner usa o mesmo modelo.
 const VISION_MODEL = process.env.VISION_MODEL || MODEL;
 
 // Rodando no Render (sem limite de CPU time por request), dá pra usar
@@ -34,36 +34,35 @@ const FETCH_TIMEOUT_MS = 1200000; // 20 minutos (era 5 min — cortava em respos
 const HEARTBEAT_MS = 12000;
 const FLUSH_MS = 60;
 
-// Tato 4.1 agora roda sobre Muse Glimmer 30B (via NVIDIA).
-// O contexto é de ~131K somando entrada e saída, então cada nível tem um limite de
-// saída que cabe junto com o prompt; se o endpoint recusar, o servidor reduz sozinho.
-// Se o endpoint recusar esse valor, o servidor reduz sozinho o max_tokens
-// (ver MAX_TOKENS_FALLBACK); o modelo continua o mesmo.
-const MAX_TOKENS_STANDARD = Number(process.env.MAX_TOKENS) || 262144;
+// Tato 4.1 agora roda sobre Nemotron 3.5 Super VL (via NVIDIA).
+// O contexto total chega a 1M de tokens; na API hospedada, cada chamada pode
+// gerar no máximo 131072 tokens. Os níveis abaixo mantêm folga para o prompt,
+// histórico, imagens e raciocínio. O fallback reduz max_tokens se necessário.
+const MAX_TOKENS_STANDARD = Math.min(Number(process.env.MAX_TOKENS) || 131072, 131072);
 const MAX_TOKENS_FALLBACK = [65536, 32768, 16384, 8192];
 
-// ---- CONTROLE DE RACIOCÍNIO (Muse Glimmer 30B) ----
-// reasoning_effort: low | medium | high | xhigh. O teto de pensamento é aplicado pelo
-// servidor: estourou sem começar a responder → corta e refaz em "low", levando junto
-// o raciocínio já feito.
-//   none   (oi, conversa curta)               → "low",    teto  2K
-//   low    (rápido, pouca inteligência)        → "low",    teto 10K
-//   medium (pensamento um pouco complexo)      → "medium", teto 20K
-//   max    (projetos grandes, arquitetura...)  → "high",   teto 50K
-// O max é 50K (e não 70K) porque o contexto inteiro do modelo é ~131K: prompt +
-// histórico + pensamento + resposta precisam caber juntos.
+// ---- CONTROLE DE RACIOCÍNIO (Nemotron 3.5 Super VL) ----
+// A API aceita reasoning_effort: none | low | high.
+// O servidor converte os níveis internos: none -> none, low -> low,
+// medium -> high e max -> high. O teto de pensamento é aplicado localmente:
+// se estourar antes de começar a responder, a chamada é refeita em low.
+//   none   (conversa curta)                    → none, teto  2K
+//   low    (rápido)                            → low,  teto 10K
+//   medium (tarefa moderada)                   → high, teto 20K
+//   max    (projetos grandes, arquitetura...)  → high, teto 50K
+// O contexto chega a 1M; a API hospedada limita a geração por chamada a 131072.
 // Variável opcional no Render: THINKING_MODE = auto (padrão) | none | low | medium | max
 const THINKING_MODE = String(process.env.THINKING_MODE || 'auto').toLowerCase();
 const THINK_LEVELS = {
-  none:   { effort: 'low',    budget: Number(process.env.THINK_BUDGET_NONE_TOKENS)   || 2000,  maxOut: 8192 },
-  low:    { effort: 'low',    budget: Number(process.env.THINK_BUDGET_LOW_TOKENS)    || 10000, maxOut: 24576 },
-  medium: { effort: 'medium', budget: Number(process.env.THINK_BUDGET_MEDIUM_TOKENS) || 20000, maxOut: 40960 },
-  max:    { effort: 'high',   budget: Number(process.env.THINK_BUDGET_MAX_TOKENS)    || 50000, maxOut: 81920 }
+  none:   { effort: 'none', budget: Number(process.env.THINK_BUDGET_NONE_TOKENS)   || 2000,  maxOut: 8192 },
+  low:    { effort: 'low',  budget: Number(process.env.THINK_BUDGET_LOW_TOKENS)    || 10000, maxOut: 24576 },
+  medium: { effort: 'high', budget: Number(process.env.THINK_BUDGET_MEDIUM_TOKENS) || 20000, maxOut: 40960 },
+  max:    { effort: 'high', budget: Number(process.env.THINK_BUDGET_MAX_TOKENS)    || 50000, maxOut: 81920 }
 };
 // Estimativa: ~4 caracteres por token.
 const CHARS_PER_TOKEN = 4;
 
-// Amostragem do exemplo oficial do Muse Glimmer na NVIDIA.
+// Amostragem recomendada pela NVIDIA para texto no Nemotron Super VL.
 const TEMPERATURE = 1.0;
 const TOP_P = 0.95;
 
@@ -548,7 +547,7 @@ function trimToSafeBoundary(text) {
 
 
 // ============================================================
-// NORMALIZE HISTORY + MULTIMODAL (TEXT/IMAGE) — Muse Glimmer
+// NORMALIZE HISTORY + MULTIMODAL (TEXT/IMAGE) — Nemotron Super VL
 // ============================================================
 
 // Os modelos com visão aceitam partes "image_url" no formato OpenAI:
@@ -1001,9 +1000,12 @@ function buildSuperpowersReminder(sp) {
     'Faça SÓ o que é desta tarefa e, ao terminar, chame finalize_tarefa com numero ' + sp.task + '. Ferramentas normais podem ser usadas dentro da tarefa.';
 }
 
-// Parâmetro de raciocínio do Muse Glimmer (vai no topo do corpo da requisição).
+// O Nemotron aceita apenas none | low | high em reasoning_effort.
+// A conversão explícita impede que o nível interno "medium" gere erro 400.
 function reasoningParams(decision) {
-  return { reasoning_effort: (decision && decision.effort) || 'low' };
+  const level = decision && decision.level;
+  const effort = level === 'none' ? 'none' : level === 'low' ? 'low' : 'high';
+  return { reasoning_effort: effort };
 }
 
 function buildThinkingReminder(lang) {
@@ -1101,7 +1103,7 @@ app.post('/', async function (req, res) {
     thinkDecision = { level: 'max', effort: L.effort, budgetTokens: left, maxOut: L.maxOut };
     console.log('[Tato 4.1] Super Powers — tarefa', sp.task, '| usados', sp.used, '| teto restante', left);
   }
-  // O Muse Glimmer sempre raciocina um pouco: o teto vale para todos os níveis.
+  // O parser monitora o raciocínio separado; no nível none, a API não deve emitir tokens de raciocínio.
   const reasoningEnabled = true;
   const thinkBudgetTokens = thinkDecision.budgetTokens;
   let thinkingCutDone = false;
@@ -1140,7 +1142,7 @@ app.post('/', async function (req, res) {
     max_tokens: thinkDecision.maxOut || MAX_TOKENS_STANDARD,
     temperature: TEMPERATURE,
     top_p: TOP_P,
-    // Nível de raciocínio do Muse Glimmer.
+    // Nível de raciocínio aceito pelo Nemotron Super VL.
     ...reasoningParams(thinkDecision),
     stream: true
   };
@@ -1708,10 +1710,10 @@ async function classifyBanner(imageDataUrl) {
       }
     ],
     max_tokens: 16384, // o raciocínio conta dentro do limite
-    temperature: 0.2,
+    temperature: 0.6,
     top_p: 0.95,
-    // Raciocínio médio: olha a imagem com cuidado sem demorar demais.
-    reasoning_effort: 'medium',
+    // Raciocínio baixo: suficiente para a classificação sem custo desnecessário.
+    reasoning_effort: 'low',
     stream: false
   };
   let lastErr = null;
