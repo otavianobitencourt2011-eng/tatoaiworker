@@ -7,7 +7,6 @@
 //
 // Variável de ambiente necessária no Render (aba "Environment"):
 //   NVIDIA_API_KEY = ...
-//   SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY = (domínios liberados das skills)
 // API OpenAI-compatible da NVIDIA (integrate.api.nvidia.com, endpoint
 // /v1/chat/completions) usando MiniMax M3.1 Flash —
 // modelo multimodal para raciocínio, programação, documentos e agentes (tool calling).
@@ -19,8 +18,6 @@
 
 import express from 'express';
 import { readFileSync } from 'fs';
-import { lookup } from 'dns/promises';
-import net from 'net';
 
 const NVIDIA_ENDPOINT = process.env.NVIDIA_ENDPOINT || 'https://integrate.api.nvidia.com/v1/chat/completions';
 // ID oficial no NVIDIA Build (env MODEL_ID troca, se precisar).
@@ -745,29 +742,6 @@ function decideThinking(history, builderMode) {
   return pick('low');
 }
 
-// SUPER POWERS — dados da tarefa atual vindos do app (números limitados aqui).
-function parseSuperpowers(v) {
-  if (!v || typeof v !== 'object') return null;
-  const task = parseInt(v.task, 10);
-  if (!(task >= 1 && task <= 6)) return null;
-  const num = function (x, hi) { x = Math.floor(Number(x) || 0); return Math.min(Math.max(x, 0), hi); };
-  return {
-    task: task,
-    title: String(v.title || '').slice(0, 80),
-    min: num(v.min, 50000), max: num(v.max, 50000), used: num(v.used, 200000),
-    note: String(v.note || '').slice(0, 600)
-  };
-}
-
-function buildSuperpowersReminder(sp) {
-  return 'SUPER POWERS (modo max): você está na TAREFA ' + sp.task + '/6' + (sp.title ? ' — ' + sp.title : '') + '. ' +
-    (sp.max
-      ? 'Pensamento desta tarefa: mínimo ' + sp.min + ' tokens, máximo ' + sp.max + ' tokens; já usou ' + sp.used +
-        ' (faltam ' + Math.max(0, sp.min - sp.used) + ' para o mínimo). Pense profundamente; finalizar antes do mínimo faz a tarefa falhar e recomeçar do zero. '
-      : 'Esta tarefa não tem mínimo nem máximo de pensamento: vá até terminar, sem fugir do tema dela. ') +
-    (sp.note ? 'Aviso: ' + sp.note + ' ' : '') +
-    'Faça SÓ o que é desta tarefa e, ao terminar, chame finalize_tarefa com numero ' + sp.task + '. Ferramentas normais podem ser usadas dentro da tarefa.';
-}
 
 // A API aceita apenas none | low | high em reasoning_effort.
 // A conversão explícita impede que o nível interno "medium" gere erro 400.
@@ -896,15 +870,6 @@ app.post('/', async function (req, res) {
 
   let thinkDecision = decideThinking(history, builderMode);
 
-  // SUPER POWERS: skill ativa = modo max sempre. O teto de pensamento desta
-  // requisição é o máximo da tarefa atual menos o que ela já usou.
-  const sp = parseSuperpowers(body && body.superpowers);
-  if (sp) {
-    const L = THINK_LEVELS.max;
-    const left = sp.max ? Math.max(1500, sp.max - sp.used) : Math.max(L.budget, 70000);
-    thinkDecision = { level: 'max', effort: L.effort, budgetTokens: left, maxOut: L.maxOut };
-    console.log('[Tato 4.1] Super Powers — tarefa', sp.task, '| usados', sp.used, '| teto restante', left);
-  }
   // O parser monitora o raciocínio separado; no nível none, a API não deve emitir tokens de raciocínio.
   const reasoningEnabled = true;
   const thinkBudgetTokens = thinkDecision.budgetTokens;
@@ -918,7 +883,6 @@ app.post('/', async function (req, res) {
     buildImageReminder(lang, imageContext, tools),
     buildThinkingReminder(lang, thinkDecision),
     buildCraftReminder(lang, history),
-    sp ? buildSuperpowersReminder(sp) : '',
     builderMode
       ? 'LEMBRETE DO MODO CONSTRUTOR: siga o system prompt do Modo Construtor. Verificações (Node.js, ' +
         'test_html_sandbox) são opcionais: use quando ajudarem, sem travar a entrega.'
@@ -1433,117 +1397,6 @@ app.post('/', async function (req, res) {
 });
 
 
-// ============================================================
-// SUPABASE (usado pelo /skill-fetch)
-// ============================================================
-
-const SUPABASE_URL = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
-const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
-
-async function sbRpc(fn, args) {
-  const r = await fetch(SUPABASE_URL + '/rest/v1/rpc/' + fn, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      apikey: SUPABASE_SERVICE_ROLE_KEY,
-      ...(SUPABASE_SERVICE_ROLE_KEY.startsWith('sb_') ? {} : { Authorization: 'Bearer ' + SUPABASE_SERVICE_ROLE_KEY })
-    },
-    body: JSON.stringify(args || {})
-  });
-  const txt = await r.text();
-  if (!r.ok) throw new Error('supabase ' + fn + ' ' + r.status + ': ' + txt.slice(0, 300));
-  return txt ? JSON.parse(txt) : null;
-}
-
-const BROWSER_UA = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36 TatoIA/1.0';
-
-// ============================================================
-// SKILLS — PROXY DE API (ferramenta skill_http do app)
-// ============================================================
-// Uma skill só acessa os domínios que ela mesma declarou (lidos do banco,
-// nunca do pedido). Só https, sem IPs internos, com timeout e limite de tamanho.
-const SKILL_RATE = new Map();
-function skillRateOk(ip) {
-  const now = Date.now();
-  const arr = (SKILL_RATE.get(ip) || []).filter(t => now - t < 60000);
-  if (arr.length >= 60) { SKILL_RATE.set(ip, arr); return false; }
-  arr.push(now); SKILL_RATE.set(ip, arr);
-  if (SKILL_RATE.size > 5000) SKILL_RATE.clear();
-  return true;
-}
-function isPrivateIp(ip) {
-  if (net.isIPv4(ip)) {
-    const [a, b] = ip.split('.').map(Number);
-    return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
-  }
-  const x = ip.toLowerCase();
-  return x === '::1' || x === '::' || x.startsWith('fc') || x.startsWith('fd') || x.startsWith('fe80') ||
-    (x.startsWith('::ffff:') && isPrivateIp(x.slice(7)));
-}
-const SKILL_BLOCKED_HEADERS = /^(host|cookie|connection|content-length|transfer-encoding|x-forwarded-.*|forwarded)$/i;
-
-app.post('/skill-fetch', async function (req, res) {
-  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
-  if (!skillRateOk(ip)) return res.status(429).json({ ok: false, error: 'Muitas chamadas de skill em pouco tempo. Espere um minuto.' });
-  const b = req.body || {};
-  const id = String(b.skill_id || '');
-  if (!/^[0-9a-f-]{36}$/i.test(id)) return res.status(400).json({ ok: false, error: 'skill_id inválido' });
-  let target;
-  try { target = new URL(String(b.url || '')); } catch (e) { return res.status(400).json({ ok: false, error: 'URL inválida' }); }
-  if (target.protocol !== 'https:') return res.status(400).json({ ok: false, error: 'Só URLs https:// são permitidas.' });
-  if (target.username || target.password || (target.port && target.port !== '443')) return res.status(400).json({ ok: false, error: 'URL não permitida.' });
-  const method = String(b.method || 'GET').toUpperCase();
-  if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) return res.status(400).json({ ok: false, error: 'Método não permitido.' });
-  let domains;
-  try { domains = await sbRpc('tato_skill_domains', { p_id: id }); } catch (e) {
-    console.error('[skill-fetch]', e && e.message); return res.status(500).json({ ok: false, error: 'Não consegui ler a skill.' });
-  }
-  const host = target.hostname.toLowerCase();
-  if (!Array.isArray(domains) || !domains.some(d => host === d || host.endsWith('.' + d))) {
-    return res.status(403).json({ ok: false, error: 'Esta skill não tem permissão para acessar ' + host + '.' });
-  }
-  try {
-    const addrs = await lookup(host, { all: true });
-    if (!addrs.length || addrs.some(a => isPrivateIp(a.address))) return res.status(403).json({ ok: false, error: 'Endereço não permitido.' });
-  } catch (e) { console.error('[skill-fetch] dns', host, e && e.code); return res.status(502).json({ ok: false, error: 'Domínio não encontrado: ' + host + ' (' + (e && e.code) + ')' }); }
-  const headers = {};
-  if (b.headers && typeof b.headers === 'object') {
-    for (const [k, v] of Object.entries(b.headers).slice(0, 20)) {
-      if (!SKILL_BLOCKED_HEADERS.test(k) && /^[A-Za-z0-9-]{1,60}$/.test(k)) headers[k] = String(v).slice(0, 2000);
-    }
-  }
-  let body;
-  if (b.body != null && method !== 'GET') {
-    body = typeof b.body === 'string' ? b.body : JSON.stringify(b.body);
-    if (body.length > 100000) return res.status(400).json({ ok: false, error: 'Corpo grande demais.' });
-    if (!Object.keys(headers).some(k => /^content-type$/i.test(k))) headers['Content-Type'] = 'application/json';
-  }
-  const ctl = new AbortController();
-  const t = setTimeout(() => ctl.abort(), 15000);
-  try {
-    if (!Object.keys(headers).some(k => /^user-agent$/i.test(k))) headers['User-Agent'] = BROWSER_UA;
-    if (!Object.keys(headers).some(k => /^accept$/i.test(k))) headers['Accept'] = 'application/json, text/plain, */*';
-    const r = await fetch(target.href, { method, headers, body, redirect: 'manual', signal: ctl.signal });
-    if (r.status >= 300 && r.status < 400) return res.json({ ok: true, status: r.status, body: 'Redirecionamento bloqueado para ' + (r.headers.get('location') || '?') });
-    const reader = r.body ? r.body.getReader() : null;
-    const chunks = []; let size = 0, cut = false;
-    if (reader) {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        size += value.length;
-        if (size > 300000) { cut = true; try { reader.cancel(); } catch (e) {} break; }
-        chunks.push(value);
-      }
-    }
-    const text = Buffer.concat(chunks.map(c => Buffer.from(c))).toString('utf8');
-    return res.json({ ok: true, status: r.status, content_type: r.headers.get('content-type') || '', body: text.slice(0, 60000), truncated: cut || text.length > 60000 });
-  } catch (e) {
-    console.error('[skill-fetch] falha', host, e && (e.cause && e.cause.code || e.message));
-    return res.status(502).json({ ok: false, error: e && e.name === 'AbortError' ? 'A API demorou mais de 15 segundos.' : 'Falha ao acessar a API (' + (e && (e.cause && e.cause.code || e.message) || 'erro') + ').' });
-  } finally { clearTimeout(t); }
-});
 
 
 // ============================================================
