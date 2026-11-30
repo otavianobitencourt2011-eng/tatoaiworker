@@ -24,7 +24,7 @@ import net from 'net';
 
 const NVIDIA_ENDPOINT = process.env.NVIDIA_ENDPOINT || 'https://integrate.api.nvidia.com/v1/chat/completions';
 // ID oficial no NVIDIA Build (env MODEL_ID troca, se precisar).
-const MODEL = process.env.MODEL_ID || 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+const MODEL = process.env.MODEL_ID || 'mistralai/mistral-large-4-1t-a52b';
 // O Nemotron Super VL enxerga imagens: a verificação de banner usa o mesmo modelo.
 const VISION_MODEL = process.env.VISION_MODEL || MODEL;
 
