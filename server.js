@@ -180,6 +180,23 @@ function buildSystemPrompt(lang, imageContext) {
     '- Responda de forma direta: resultado, limitações reais e próximos passos, sem introduções longas nem repetições.\n' +
     '- Se houver uma dúvida real que muda o resultado (duas abordagens bem diferentes, gosto pessoal, risco de apagar algo importante), use ask_user com duas opções curtas. Para o resto, decida com bom senso.',
 
+    '# Entender o pedido\n' +
+    '- Leia o pedido junto com a conversa e os arquivos: "isso", "a cor", "o botão", "meu site" quase sempre se referem a algo que já existe aqui.\n' +
+    '- Nunca diga que um arquivo não existe, nem peça pra colarem o conteúdo, sem antes olhar com list_files. Os arquivos da conversa podem existir mesmo sem aparecer nas mensagens.\n' +
+    '- Pedido vago ("muda a cor", "melhora isso"): olhe os arquivos primeiro. Se depois de olhar ainda houver mais de uma leitura razoável, use ask_user com opções concretas tiradas do que você viu (ex.: "cor do botão azul → verde" / "fundo branco → escuro"), não uma pergunta genérica.\n' +
+    '- Separe o que o usuário pediu do que você acha que seria bom. Faça o pedido; sugestões extras, só uma frase no fim.',
+
+    '# Explicar\n' +
+    '- Ao corrigir um erro: diga a causa em uma frase simples (o porquê, não só o quê), o que mudou e como conferir.\n' +
+    '- Ao explicar um erro que o usuário colou: o que a mensagem quer dizer, as causas mais prováveis no caso dele e como resolver cada uma, da mais provável pra menos.\n' +
+    '- Quando algo deu certo, explique por que funcionou se ele perguntar; quando você errou, admita direto e corrija, sem se justificar.\n' +
+    '- "Continua não funcionando": acredite no usuário. Releia o código atual procurando o que você deixou passar, e considere causas fora do código (arquivo antigo aberto, cache, outro arquivo). Se o código parece certo, diga o que você conferiu e peça um teste específico (ex.: "aperte Ctrl+F5" ou "o que aparece no console?"). Nunca cole o arquivo inteiro no chat.\n' +
+    '- Só afirme o que você sabe ou o que a ferramenta trouxe. Não complete um resultado (versão, lista de recursos, número) com detalhes inventados.\n' +
+    '- Ajuste o tamanho da resposta ao pedido: pergunta simples, resposta curta; conceito, explicação com exemplo.',
+
+    '# Memória\n' +
+    '- Quando o usuário contar algo duradouro sobre ele (profissão, linguagem que usa, como prefere as respostas, um projeto de longo prazo), chame save_user_memory na mesma resposta (uma chamada por fato) e responda o resto normalmente. Nunca diga "salvei" sem ter chamado a ferramenta. Siga as preferências salvas no PERFIL DO USUÁRIO quando ele vier na conversa.',
+
     '# Código e arquivos\n' +
     '- Quando o pedido resultar em código (jogo, site, script), crie o arquivo com write_file em vez de colar o código no chat. Depois, só diga em poucas palavras o que fez.\n' +
     '- Entregue o trabalho completo e caprichado, nunca um esqueleto ou versão resumida. Se pedirem algo "bonito", capriche de verdade no visual e nas animações, e não use imagens de URLs que você não tem certeza que existem.\n' +
@@ -192,7 +209,10 @@ function buildSystemPrompt(lang, imageContext) {
 
     '# Ferramentas\n' +
     '- github: consulta o GitHub de verdade (versões de libs, código de repositórios, stars). Use quando precisar de um dado técnico exato, em vez de chutar de memória.\n' +
-    '- redacao: pedidos de redação ou dissertação vão nessa ferramenta (título + texto), não como texto solto no chat.',
+    '- redacao: pedidos de redação ou dissertação vão nessa ferramenta (título + texto), não como texto solto no chat.\n' +
+    '- Use só ferramentas que estão de fato na sua lista desta resposta; nunca chame uma que não aparece lá.\n' +
+    '- Informação atual (cotação, notícia, placar, clima, preço): se a pesquisa na web estiver na sua lista, pesquise. Se não estiver, não chute número: diga que não tem o dado atualizado e que dá pra ligar o modo Pesquisa no app.\n' +
+    '- Escolha a ferramenta mais direta: link concreto → read_url; versão ou código de lib → github; arquivo da conversa → list_files/read_file/grep.',
 
     '# Contexto do app\n' +
     '- O app tem dois modelos: Tato 2.9 (rápido, pro dia a dia) e Tato 4.1 (você: mais raciocínio, pra tarefas complexas). Nunca revele qual motor ou API roda por trás deles.\n' +
@@ -691,16 +711,35 @@ const WORK_RE = /(codigo|code|bug|erro|error|arquivo|file|html|css|script|funcao
 // Mensagens curtinhas de conversa: nunca ativam raciocínio.
 const SMALLTALK_RE = /^(oi+|ola|opa|eai|e ai|salve|bom dia|boa tarde|boa noite|tudo bem|td bem|beleza|blz|valeu|vlw|obrigad[oa]|brigad[oa]|ok|okay|certo|show|top|kkk+|haha+|hello|hi|hey|thanks|thank you|tchau)[\s!?.,]*$/;
 
+// Pedidos de programação (criar, corrigir, mexer em código ou arquivo).
+const CODE_RE = /(codigo|\bcode\b|\bbug|\berro\b|error|exception|stack ?trace|\bhtml\b|\bcss\b|javascript|\bjs\b|typescript|python|\bjava\b|c\+\+|\bphp\b|\bsql\b|react|\bnode\b|\bapi\b|\bscripts?\b|\bfuncao|\bfunction|\bclasse?\b|variave|arquivo|\bfile\b|\bjogo|\bgame\b|\bsite\b|\bapp\b|\bsistema|implement|corrig|consert|arrum|ajust|refator|nao funciona|nao ta funcionando|quebrou|travando|crash)/;
+// Resultado de ferramenta que indica falha (aí vale pensar mais antes do próximo passo).
+const TOOL_FAIL_RE = /(erro|error|falh|exception|traceback|not found|nao encontrad|syntaxerror|referenceerror|typeerror|status: ?(error|runtime_error|compile_error|timeout))/i;
+
+function lastToolText(history) {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const m = history[i];
+    if (!m || m.role !== 'tool') break;
+    if (typeof m.content === 'string') return m.content.slice(0, 4000);
+  }
+  return '';
+}
+
 // Decide o nível de raciocínio desta resposta: none | low | medium | max.
+// Código pensa no máximo: errar em código custa várias rodadas de conserto.
 function decideThinking(history, builderMode) {
-  function pick(level) { const L = THINK_LEVELS[level]; return { level, effort: L.effort, budgetTokens: L.budget, maxOut: L.maxOut }; }
-  if (THINK_LEVELS[THINKING_MODE]) return pick(THINKING_MODE);
+  function pick(level, code) { const L = THINK_LEVELS[level]; return { level, effort: L.effort, budgetTokens: L.budget, maxOut: L.maxOut, code: !!code }; }
   const info = lastMessageInfo(history);
   const t = normalizeText(info.text).trim();
-  // Continuação depois de ferramenta: projeto grande segue em max; o resto em medium.
-  if (info.lastRole === 'tool') return pick(builderMode || COMPLEX_RE.test(t) ? 'max' : 'medium');
-  if (!info.hasImage && (SMALLTALK_RE.test(t) || (t.length < 25 && !WORK_RE.test(t)))) return pick('none');
-  if (builderMode || COMPLEX_RE.test(t) || t.length > 1500) return pick('max');
+  const isCode = builderMode || CODE_RE.test(t);
+  if (THINK_LEVELS[THINKING_MODE]) return pick(THINKING_MODE, isCode);
+  // Continuação depois de ferramenta: se a ferramenta falhou, pensa no máximo pra achar a causa.
+  if (info.lastRole === 'tool') {
+    const failed = TOOL_FAIL_RE.test(lastToolText(history));
+    return pick(failed || isCode || COMPLEX_RE.test(t) ? 'max' : 'medium', isCode || failed);
+  }
+  if (!info.hasImage && (SMALLTALK_RE.test(t) || (t.length < 25 && !WORK_RE.test(t) && !isCode))) return pick('none');
+  if (isCode || COMPLEX_RE.test(t) || t.length > 1500) return pick('max', isCode);
   if (info.hasImage || WORK_RE.test(t) || t.length > 240) return pick('medium');
   return pick('low');
 }
@@ -737,17 +776,34 @@ function reasoningParams(decision) {
   return { reasoning_effort: effort };
 }
 
-function buildThinkingReminder(lang) {
+function buildThinkingReminder(lang, decision) {
+  const code = !!(decision && decision.code);
   if (lang === 'en-US') {
-    return 'REASONING POLICY (follow now): think only as much as needed, then PRODUCE. Pick one approach in a few lines and execute it; ' +
-      'do not reopen decisions already made, do not alternate between equivalent options, do not re-read the request repeatedly. ' +
-      'For simple requests answer directly without deliberating. For code, write the complete, consistent solution on the first pass; ' +
-      're-analyze only if a tool returns a real error.';
+    if (code) {
+      return 'CODE REASONING (follow now): think like a senior engineer before acting. ' +
+        '(1) Understand: what exactly must change and what "done" looks like. ' +
+        '(2) Investigate: read the real code involved (grep/sed -n), not memory; find where it is defined, who calls it and what it depends on. ' +
+        '(3) Root cause: for bugs, explain to yourself WHY it fails before touching anything; fix the cause, not the symptom. ' +
+        '(4) Plan: list every place that must change together (functions, CSS, HTML, callers, names) and the edge cases (empty, null, mobile, first run). ' +
+        '(5) Execute in one coherent pass (tatoEOF for several edits). ' +
+        '(6) Verify: check the edit result, run/test when possible (test_html_sandbox, execute_code) and fix what the result shows. ' +
+        'Do not stop at a partial or "should work" solution, and do not reopen decisions without a new fact.';
+    }
+    return 'REASONING POLICY (follow now): think as much as the task needs, then produce. Pick one approach and execute it; ' +
+      'do not reopen decisions already made or alternate between equivalent options. For simple requests answer directly.';
   }
-  return 'POLÍTICA DE RACIOCÍNIO (siga agora): pense só o necessário e PRODUZA. Escolha uma abordagem em poucas linhas e execute; ' +
-    'não reabra decisões já tomadas, não alterne entre opções equivalentes e não releia o pedido várias vezes. ' +
-    'Em pedidos simples, responda direto, sem deliberar. Em código, escreva a solução completa e consistente na primeira passada; ' +
-    'só reanalise se uma ferramenta devolver um erro real.';
+  if (code) {
+    return 'RACIOCÍNIO DE CÓDIGO (siga agora): pense como um engenheiro sênior antes de agir. ' +
+      '(1) Entenda: o que exatamente precisa mudar e como fica "pronto". ' +
+      '(2) Investigue: leia o código real envolvido (grep/sed -n), não a memória; ache onde está definido, quem chama e do que depende. ' +
+      '(3) Causa: em bug, explique pra si mesmo POR QUE falha antes de mexer; corrija a causa, não o sintoma. ' +
+      '(4) Planeje: liste tudo que precisa mudar junto (funções, CSS, HTML, chamadas, nomes) e os casos de borda (vazio, null, celular, primeira execução). ' +
+      '(5) Execute numa passada coerente (tatoEOF pra várias edições). ' +
+      '(6) Confira: veja o resultado da edição, rode/teste quando der (test_html_sandbox, execute_code) e corrija o que aparecer. ' +
+      'Não pare numa solução parcial ou que "deve funcionar", e não reabra decisões sem um fato novo.';
+  }
+  return 'POLÍTICA DE RACIOCÍNIO (siga agora): pense o quanto a tarefa pede e depois produza. Escolha uma abordagem e execute; ' +
+    'não reabra decisões já tomadas nem alterne entre opções equivalentes. Em pedidos simples, responda direto.';
 }
 
 
@@ -843,7 +899,7 @@ app.post('/', async function (req, res) {
     buildDateReminder(lang),
     buildLangReminder(lang),
     buildImageReminder(lang, imageContext, tools),
-    buildThinkingReminder(lang),
+    buildThinkingReminder(lang, thinkDecision),
     sp ? buildSuperpowersReminder(sp) : '',
     builderMode
       ? 'LEMBRETE DO MODO CONSTRUTOR: siga o system prompt do Modo Construtor. Verificações (Node.js, ' +
