@@ -125,7 +125,7 @@ function normalizeImageContext(body, tools) {
    * - o modo imagem está desligado
    */
   if (names.includes('imagecreator')) return { state: 'authenticated_on' };
-  if (names.includes('ask_image')) return { state: 'authenticated_off' };
+  if (names.includes('ask_image')) return { state: 'authenticated_off' }; // compatibilidade
   return { state: 'unknown' };
 }
 
@@ -136,83 +136,20 @@ function normalizeImageContext(body, tools) {
 
 function buildImageReminder(lang, imageContext, tools) {
   const state = imageContext && imageContext.state ? imageContext.state : 'unknown';
-  const names = toolNames(tools);
-  const hasCreator = names.includes('imagecreator');
-  const hasAsk = names.includes('ask_image');
-
-  if (lang === 'en-US') {
-    if (state === 'guest') {
-      return (
-        'IMAGE ACCESS REMINDER: this user is NOT signed in with Google. ' +
-        'Image creation is unavailable. Never replace an image request with ' +
-        'HTML, SVG, canvas, code, or a textual simulation. ' +
-        (hasAsk
-          ? 'Use ask_image to tell the user Google login is required.'
-          : 'Tell the user directly that Google login is required.')
-      );
-    }
-
-    if (state === 'authenticated_off') {
-      return (
-        'IMAGE MODE REMINDER: the user is signed in with Google, but image mode is OFF. ' +
-        'Never replace an image request with HTML, SVG, canvas, or code. ' +
-        (hasAsk
-          ? 'Use ask_image to ask whether image mode may be enabled.'
-          : 'Tell the user that image mode must be enabled.')
-      );
-    }
-
-    if (state === 'authenticated_on') {
-      return (
-        'IMAGE MODE REMINDER: image mode is ON and imagecreator is available (' +
-        hasCreator +
-        '). For an actual image request, use imagecreator. ' +
-        'Never create HTML/SVG/canvas/code as a substitute.'
-      );
-    }
-
-    return (
-      'IMAGE REMINDER: never replace a real image-generation request with ' +
-      'HTML/SVG/canvas/code. Use the dedicated image tool when available; ' +
-      'otherwise explain the limitation.'
-    );
-  }
-
-  if (state === 'guest') {
-    return (
-      'LEMBRETE DE ACESSO A IMAGENS: este usuário NÃO está logado com uma conta Google. ' +
-      'A criação de imagens está indisponível. Nunca substitua uma imagem por ' +
-      'HTML, SVG, canvas, código ou simulação textual. ' +
-      (hasAsk
-        ? 'Use ask_image para informar que o login com Google é necessário.'
-        : 'Diga diretamente que é necessário fazer login com Google.')
-    );
-  }
-
-  if (state === 'authenticated_off') {
-    return (
-      'LEMBRETE DO MODO IMAGEM: o usuário está autenticado com Google, mas o modo Criar Imagem está DESLIGADO. ' +
-      'Nunca substitua uma imagem por HTML, SVG, canvas ou código. ' +
-      (hasAsk
-        ? 'Use ask_image para perguntar se pode ativar o modo imagem.'
-        : 'Informe que o modo imagem precisa ser ativado.')
-    );
-  }
-
+  const en = lang === 'en-US';
   if (state === 'authenticated_on') {
-    return (
-      'LEMBRETE DO MODO IMAGEM: o modo Criar Imagem está LIGADO e imagecreator está disponível (' +
-      hasCreator +
-      '). Para um pedido real de imagem, use imagecreator. ' +
-      'Nunca substitua a imagem por HTML/SVG/canvas/código.'
-    );
+    return en
+      ? 'IMAGE REMINDER: image mode is ON. For a new image request, call imagecreator. Never replace it with HTML/SVG/code.'
+      : 'LEMBRETE DE IMAGEM: o modo Criar Imagem está LIGADO. Pra um pedido de imagem nova, chame imagecreator. Nunca troque por HTML/SVG/código.';
   }
-
-  return (
-    'LEMBRETE DE IMAGEM: nunca substitua um pedido real de geração de imagem ' +
-    'por HTML/SVG/canvas/código. Use a ferramenta específica de imagem quando ' +
-    'estiver disponível; caso contrário, explique a limitação.'
-  );
+  if (state === 'guest') {
+    return en
+      ? 'IMAGE REMINDER: the user is not signed in with Google, so images are unavailable. If asked, say sign-in is required. Never replace an image with HTML/SVG/code.'
+      : 'LEMBRETE DE IMAGEM: o usuário não está logado com Google, então não dá pra criar imagens. Se pedir, diga que precisa entrar. Nunca troque a imagem por HTML/SVG/código.';
+  }
+  return en
+    ? 'IMAGE REMINDER: you cannot create images right now. If asked, say the user can turn on Create Image mode. Never replace an image with HTML/SVG/code.'
+    : 'LEMBRETE DE IMAGEM: você não pode criar imagens agora. Se pedir, diga que dá pra ligar o modo Criar Imagem. Nunca troque a imagem por HTML/SVG/código.';
 }
 
 
@@ -225,9 +162,9 @@ function buildSystemPrompt(lang, imageContext) {
 
   const imageDirective =
     imageState === 'guest'
-      ? 'Este usuário NÃO está logado com Google, então não pode criar imagens. Se pedir uma, use ask_image (se disponível) pra avisar que precisa do login.'
+      ? 'Este usuário NÃO está logado com Google, então não pode criar imagens. Se pedir uma, diga que precisa entrar com Google.'
       : imageState === 'authenticated_off'
-      ? 'O modo Criar Imagem está DESLIGADO. Se o usuário pedir uma imagem, use ask_image (se disponível) pra perguntar se pode ativar.'
+      ? 'O modo Criar Imagem está DESLIGADO. Se o usuário pedir uma imagem, diga que ele pode ligar o modo Criar Imagem e pedir de novo.'
       : imageState === 'authenticated_on'
       ? 'O modo Criar Imagem está LIGADO. Se o usuário pedir uma imagem, use imagecreator.'
       : 'Se o usuário pedir uma imagem, use a ferramenta de imagem quando disponível; senão, explique a limitação.';
@@ -254,7 +191,6 @@ function buildSystemPrompt(lang, imageContext) {
 
     '# Ferramentas\n' +
     '- github: consulta o GitHub de verdade (versões de libs, código de repositórios, stars). Use quando precisar de um dado técnico exato, em vez de chutar de memória.\n' +
-    '- ask_enable_search: só aparece com a Pesquisa desligada. Se a pergunta depende de informação recente (notícias, preços, versões), peça pra ativar a Pesquisa em vez de responder de memória. Se o usuário disser não, responda avisando que pode estar desatualizado.\n' +
     '- redacao: pedidos de redação ou dissertação vão nessa ferramenta (título + texto), não como texto solto no chat.',
 
     '# Contexto do app\n' +
