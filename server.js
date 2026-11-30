@@ -9,7 +9,7 @@
 //   NVIDIA_API_KEY = ...
 //   SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY = (domínios liberados das skills)
 // API OpenAI-compatible da NVIDIA (integrate.api.nvidia.com, endpoint
-// /v1/chat/completions) usando StepFun Step 5 Preview (MoE 600B, 27B ativos) —
+// /v1/chat/completions) usando MiniMax M3.1 Flash —
 // modelo multimodal para raciocínio, programação, documentos e agentes (tool calling).
 // Aceita texto e imagens; contexto de até 1M tokens.
 // Na API hospedada, a geração por chamada aceita até 131072 tokens.
@@ -24,8 +24,8 @@ import net from 'net';
 
 const NVIDIA_ENDPOINT = process.env.NVIDIA_ENDPOINT || 'https://integrate.api.nvidia.com/v1/chat/completions';
 // ID oficial no NVIDIA Build (env MODEL_ID troca, se precisar).
-const MODEL = process.env.MODEL_ID || 'stepfun-ai/step-5-preview';
-// O Step 5 Preview enxerga imagens: a verificação de banner usa o mesmo modelo.
+const MODEL = process.env.MODEL_ID || 'minimaxai/minimax-m3.1-flash';
+// O MiniMax M3.1 Flash enxerga imagens: a verificação de banner usa o mesmo modelo.
 const VISION_MODEL = process.env.VISION_MODEL || MODEL;
 
 // Rodando no Render (sem limite de CPU time por request), dá pra usar
@@ -34,14 +34,14 @@ const FETCH_TIMEOUT_MS = 1200000; // 20 minutos (era 5 min — cortava em respos
 const HEARTBEAT_MS = 12000;
 const FLUSH_MS = 60;
 
-// Tato 4.1 agora roda sobre StepFun Step 5 Preview (via NVIDIA).
+// Tato 4.1 agora roda sobre MiniMax M3.1 Flash (via NVIDIA).
 // O contexto total chega a 1M de tokens; na API hospedada, cada chamada pode
 // gerar no máximo 131072 tokens. Os níveis abaixo mantêm folga para o prompt,
 // histórico, imagens e raciocínio. O fallback reduz max_tokens se necessário.
 const MAX_TOKENS_STANDARD = Math.min(Number(process.env.MAX_TOKENS) || 131072, 131072);
 const MAX_TOKENS_FALLBACK = [65536, 32768, 16384, 8192];
 
-// ---- CONTROLE DE RACIOCÍNIO (Step 5 Preview) ----
+// ---- CONTROLE DE RACIOCÍNIO (MiniMax M3.1 Flash) ----
 // A API aceita reasoning_effort: none | low | high.
 // O servidor converte os níveis internos: none -> none, low -> low,
 // medium -> high e max -> high. O teto de pensamento é aplicado localmente:
@@ -62,7 +62,7 @@ const THINK_LEVELS = {
 // Estimativa: ~4 caracteres por token.
 const CHARS_PER_TOKEN = 4;
 
-// Amostragem padrão (Step 5 Preview).
+// Amostragem padrão (MiniMax M3.1 Flash).
 const TEMPERATURE = 1.0;
 const TOP_P = 0.95;
 
@@ -297,7 +297,7 @@ function trimToSafeBoundary(text) {
 
 
 // ============================================================
-// NORMALIZE HISTORY + MULTIMODAL (TEXT/IMAGE) — Step 5 Preview
+// NORMALIZE HISTORY + MULTIMODAL (TEXT/IMAGE) — MiniMax M3.1 Flash
 // ============================================================
 
 // Os modelos com visão aceitam partes "image_url" no formato OpenAI:
@@ -1451,4 +1451,116 @@ async function sbRpc(fn, args) {
     body: JSON.stringify(args || {})
   });
   const txt = await r.text();
-  if (!r.ok) throw new Error('supabase ' + fn 
+  if (!r.ok) throw new Error('supabase ' + fn + ' ' + r.status + ': ' + txt.slice(0, 300));
+  return txt ? JSON.parse(txt) : null;
+}
+
+const BROWSER_UA = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36 TatoIA/1.0';
+
+// ============================================================
+// SKILLS — PROXY DE API (ferramenta skill_http do app)
+// ============================================================
+// Uma skill só acessa os domínios que ela mesma declarou (lidos do banco,
+// nunca do pedido). Só https, sem IPs internos, com timeout e limite de tamanho.
+const SKILL_RATE = new Map();
+function skillRateOk(ip) {
+  const now = Date.now();
+  const arr = (SKILL_RATE.get(ip) || []).filter(t => now - t < 60000);
+  if (arr.length >= 60) { SKILL_RATE.set(ip, arr); return false; }
+  arr.push(now); SKILL_RATE.set(ip, arr);
+  if (SKILL_RATE.size > 5000) SKILL_RATE.clear();
+  return true;
+}
+function isPrivateIp(ip) {
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+  }
+  const x = ip.toLowerCase();
+  return x === '::1' || x === '::' || x.startsWith('fc') || x.startsWith('fd') || x.startsWith('fe80') ||
+    (x.startsWith('::ffff:') && isPrivateIp(x.slice(7)));
+}
+const SKILL_BLOCKED_HEADERS = /^(host|cookie|connection|content-length|transfer-encoding|x-forwarded-.*|forwarded)$/i;
+
+app.post('/skill-fetch', async function (req, res) {
+  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+  if (!skillRateOk(ip)) return res.status(429).json({ ok: false, error: 'Muitas chamadas de skill em pouco tempo. Espere um minuto.' });
+  const b = req.body || {};
+  const id = String(b.skill_id || '');
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return res.status(400).json({ ok: false, error: 'skill_id inválido' });
+  let target;
+  try { target = new URL(String(b.url || '')); } catch (e) { return res.status(400).json({ ok: false, error: 'URL inválida' }); }
+  if (target.protocol !== 'https:') return res.status(400).json({ ok: false, error: 'Só URLs https:// são permitidas.' });
+  if (target.username || target.password || (target.port && target.port !== '443')) return res.status(400).json({ ok: false, error: 'URL não permitida.' });
+  const method = String(b.method || 'GET').toUpperCase();
+  if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) return res.status(400).json({ ok: false, error: 'Método não permitido.' });
+  let domains;
+  try { domains = await sbRpc('tato_skill_domains', { p_id: id }); } catch (e) {
+    console.error('[skill-fetch]', e && e.message); return res.status(500).json({ ok: false, error: 'Não consegui ler a skill.' });
+  }
+  const host = target.hostname.toLowerCase();
+  if (!Array.isArray(domains) || !domains.some(d => host === d || host.endsWith('.' + d))) {
+    return res.status(403).json({ ok: false, error: 'Esta skill não tem permissão para acessar ' + host + '.' });
+  }
+  try {
+    const addrs = await lookup(host, { all: true });
+    if (!addrs.length || addrs.some(a => isPrivateIp(a.address))) return res.status(403).json({ ok: false, error: 'Endereço não permitido.' });
+  } catch (e) { console.error('[skill-fetch] dns', host, e && e.code); return res.status(502).json({ ok: false, error: 'Domínio não encontrado: ' + host + ' (' + (e && e.code) + ')' }); }
+  const headers = {};
+  if (b.headers && typeof b.headers === 'object') {
+    for (const [k, v] of Object.entries(b.headers).slice(0, 20)) {
+      if (!SKILL_BLOCKED_HEADERS.test(k) && /^[A-Za-z0-9-]{1,60}$/.test(k)) headers[k] = String(v).slice(0, 2000);
+    }
+  }
+  let body;
+  if (b.body != null && method !== 'GET') {
+    body = typeof b.body === 'string' ? b.body : JSON.stringify(b.body);
+    if (body.length > 100000) return res.status(400).json({ ok: false, error: 'Corpo grande demais.' });
+    if (!Object.keys(headers).some(k => /^content-type$/i.test(k))) headers['Content-Type'] = 'application/json';
+  }
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 15000);
+  try {
+    if (!Object.keys(headers).some(k => /^user-agent$/i.test(k))) headers['User-Agent'] = BROWSER_UA;
+    if (!Object.keys(headers).some(k => /^accept$/i.test(k))) headers['Accept'] = 'application/json, text/plain, */*';
+    const r = await fetch(target.href, { method, headers, body, redirect: 'manual', signal: ctl.signal });
+    if (r.status >= 300 && r.status < 400) return res.json({ ok: true, status: r.status, body: 'Redirecionamento bloqueado para ' + (r.headers.get('location') || '?') });
+    const reader = r.body ? r.body.getReader() : null;
+    const chunks = []; let size = 0, cut = false;
+    if (reader) {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.length;
+        if (size > 300000) { cut = true; try { reader.cancel(); } catch (e) {} break; }
+        chunks.push(value);
+      }
+    }
+    const text = Buffer.concat(chunks.map(c => Buffer.from(c))).toString('utf8');
+    return res.json({ ok: true, status: r.status, content_type: r.headers.get('content-type') || '', body: text.slice(0, 60000), truncated: cut || text.length > 60000 });
+  } catch (e) {
+    console.error('[skill-fetch] falha', host, e && (e.cause && e.cause.code || e.message));
+    return res.status(502).json({ ok: false, error: e && e.name === 'AbortError' ? 'A API demorou mais de 15 segundos.' : 'Falha ao acessar a API (' + (e && (e.cause && e.cause.code || e.message) || 'erro') + ').' });
+  } finally { clearTimeout(t); }
+});
+
+
+// ============================================================
+// START
+// ============================================================
+
+const PORT = Number(process.env.PORT) || 10000;
+const HOST = '0.0.0.0';
+
+// Render fica na frente do Node com um proxy HTTP.
+// Mantemos conexões longas para o streaming SSE da IA.
+const httpServer = app.listen(PORT, HOST, function () {
+  console.log('Tato server rodando em http://' + HOST + ':' + PORT + ' — modelo ' + MODEL);
+});
+
+// Evita que o próprio Node encerre conexões longas antes do streaming terminar.
+httpServer.keepAliveTimeout = 120000;
+httpServer.headersTimeout = 125000;
+httpServer.requestTimeout = 0;
+httpServer.timeout = 0;
