@@ -229,7 +229,8 @@ function buildSystemPrompt(lang, imageContext) {
 // longas o system prompt fica "distante".
 const FILE_REMINDER =
   'LEMBRETE: antes de editar um arquivo que já existe, confira o conteúdo atual com cat/grep. ' +
-  'Mude só o que foi pedido e mantenha o resto igual.';
+  'Mude só o que foi pedido e mantenha o resto igual. ' +
+  'Depois de criar ou mudar um .html, rode test_html_sandbox antes de responder. Nunca diga "testei" sem ter chamado um teste nesta resposta.';
 
 
 // ============================================================
@@ -776,6 +777,20 @@ function reasoningParams(decision) {
   return { reasoning_effort: effort };
 }
 
+// Pedidos de CRIAR/REDESENHAR interface: jogo, site, app, tela, design.
+const CRAFT_RE = /(\b(cri|fa[cz]|faca|monta|gera|desenvolv|construi|program|redesenh|melhor|deix)\w*\b.{0,60}\b(jogo|game|site|pagina|landing|portfolio|app|aplicativo|sistema|dashboard|painel|tela|interface|layout|design|visual|loja|calculadora|formulario|menu|quadro|kanban|agenda|calendario|lista de|to-?do|tarefas|planilha|editor|quiz|timer|cronometro|relogio|player|galeria|chat|ferramenta|gerador|conversor|controle)|\b(design|visual|layout|interface|ui)\b.{0,30}\b(melhor|bonit|feio|profissional|moderno))/;
+
+function buildCraftReminder(lang, history) {
+  const t = normalizeText(lastMessageInfo(history).text || '');
+  if (!CRAFT_RE.test(t)) return '';
+  if (lang === 'en-US') {
+    return 'CRAFT LESSON (this is a create/redesign request): before writing code, call consultar_apostila with the matching chapters (e.g. "jogo, cores", "site, design", "dashboard, componentes") if you have not read them in this chat. ' +
+      'Then: pick a concrete theme and a palette with roles (bg/surface/text/muted/accent) — never default to generic neon/purple gradients; build every state (menu, empty, loading, error, game over); mobile + touch + keyboard; real content, no lorem ipsum; game juice (particles, smooth movement, sound, high score). Test with test_html_sandbox (it clicks and presses keys; a frozen-canvas warning or an error is a bug: fix and test again) and run the checklist before answering. In the final answer, say in 2-4 lines the visual chosen, the main parts and how to use it. Describe only what exists in the code.';
+  }
+  return 'AULA DE CRIAÇÃO (este pedido é de criar/redesenhar): antes de escrever código, chame consultar_apostila com os capítulos certos (ex.: "jogo, cores", "site, design", "dashboard, componentes") se ainda não leu nesta conversa. ' +
+    'Depois: escolha um tema concreto e uma paleta com papéis (bg/surface/text/muted/accent) — nunca o neon/roxo genérico por padrão; faça todos os estados (menu, vazio, carregando, erro, fim de jogo); celular + toque + teclado; conteúdo real, sem lorem ipsum; em jogo, capricho (partículas, movimento suave, som, recorde). Teste com test_html_sandbox (ele clica e aperta teclas; aviso de canvas parado ou erro = bug, corrija e teste de novo) e passe o checklist antes de responder. Na resposta final, diga em 2 a 4 linhas o visual escolhido, as partes principais e como usar. Descreva só o que existe no código.';
+}
+
 function buildThinkingReminder(lang, decision) {
   const code = !!(decision && decision.code);
   if (lang === 'en-US') {
@@ -787,6 +802,7 @@ function buildThinkingReminder(lang, decision) {
         '(4) Plan: list every place that must change together (functions, CSS, HTML, callers, names) and the edge cases (empty, null, mobile, first run). ' +
         '(5) Execute in one coherent pass (tatoEOF for several edits). ' +
         '(6) Verify: check the edit result, run/test when possible (test_html_sandbox, execute_code) and fix what the result shows. ' +
+        'For a reported interaction bug (drag, click, typing): REPRODUCE it first with test_html_sandbox + passos (count/read before and after), fix it, then run the SAME passos again to prove it changed. ' +
         'Do not stop at a partial or "should work" solution, and do not reopen decisions without a new fact.';
     }
     return 'REASONING POLICY (follow now): think as much as the task needs, then produce. Pick one approach and execute it; ' +
@@ -800,6 +816,7 @@ function buildThinkingReminder(lang, decision) {
       '(4) Planeje: liste tudo que precisa mudar junto (funções, CSS, HTML, chamadas, nomes) e os casos de borda (vazio, null, celular, primeira execução). ' +
       '(5) Execute numa passada coerente (tatoEOF pra várias edições). ' +
       '(6) Confira: veja o resultado da edição, rode/teste quando der (test_html_sandbox, execute_code) e corrija o que aparecer. ' +
+      'Bug de interação relatado (arrastar, clicar, digitar): REPRODUZA antes com test_html_sandbox + passos (contar/ler antes e depois), corrija, e rode os MESMOS passos de novo para provar que mudou. ' +
       'Não pare numa solução parcial ou que "deve funcionar", e não reabra decisões sem um fato novo.';
   }
   return 'POLÍTICA DE RACIOCÍNIO (siga agora): pense o quanto a tarefa pede e depois produza. Escolha uma abordagem e execute; ' +
@@ -900,6 +917,7 @@ app.post('/', async function (req, res) {
     buildLangReminder(lang),
     buildImageReminder(lang, imageContext, tools),
     buildThinkingReminder(lang, thinkDecision),
+    buildCraftReminder(lang, history),
     sp ? buildSuperpowersReminder(sp) : '',
     builderMode
       ? 'LEMBRETE DO MODO CONSTRUTOR: siga o system prompt do Modo Construtor. Verificações (Node.js, ' +
