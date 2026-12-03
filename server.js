@@ -880,10 +880,11 @@ async function callNvidiaImage(apiKey, prompt, dims) {
       signal: AbortSignal.timeout(120000)
     });
   };
-  let r = await send({ prompt: prompt, mode: 'Image Generation', width: dims.width, height: dims.height, steps: 4 });
+  // O endpoint hospedado recusa campos extras (ex.: "mode" dá 422 extra_forbidden).
+  let r = await send({ prompt: prompt, width: dims.width, height: dims.height, steps: 4 });
   // Algumas versões do endpoint só aceitam 1024x1024: tenta de novo quadrado.
   if (r.status === 422 && (dims.width !== 1024 || dims.height !== 1024)) {
-    r = await send({ prompt: prompt, mode: 'Image Generation', width: 1024, height: 1024, steps: 4 });
+    r = await send({ prompt: prompt, width: 1024, height: 1024, steps: 4 });
   }
   const text = await r.text();
   let data = {};
