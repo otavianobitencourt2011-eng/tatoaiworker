@@ -136,8 +136,9 @@ function buildImageReminder(lang, imageContext, tools) {
   const en = lang === 'en-US';
   if (state === 'authenticated_on') {
     return en
-      ? 'IMAGE REMINDER: image mode is ON. For a new image request, call imagecreator. Never replace it with HTML/SVG/code.'
-      : 'LEMBRETE DE IMAGEM: o modo Criar Imagem está LIGADO. Pra um pedido de imagem nova, chame imagecreator. Nunca troque por HTML/SVG/código.';
+      ? 'IMAGE REMINDER: image mode is ON. For a new image request, call imagecreator. Never replace it with HTML/SVG/code. Only create images when the user explicitly asks, and only as many as requested: each one uses 1 of their 20 daily images. Never regenerate to fix a crop or background; adjust with recortar_imagem. If they ask to create an image AND use it in a game/site/code, combine normally: imagecreator (plain background, whole object) → recortar_imagem with imagem "G1" and sem_fundo → colocar_no_arquivo with marcador → test_html_sandbox.'
+      : 'LEMBRETE DE IMAGEM: o modo Criar Imagem está LIGADO. Pra um pedido de imagem nova, chame imagecreator. Nunca troque por HTML/SVG/código. ' +
+        'Só crie imagem quando o usuário pedir explicitamente, e só a quantidade pedida: cada uma gasta 1 das 20 da cota diária dele. Nunca gere de novo para consertar recorte ou fundo; ajuste com recortar_imagem. Se ele pedir pra criar uma imagem E usar num jogo/site/código, combine normalmente: imagecreator (fundo liso, objeto inteiro) → recortar_imagem com imagem "G1" e sem_fundo → colocar_no_arquivo com marcador → test_html_sandbox.';
   }
   if (state === 'guest') {
     return en
@@ -821,6 +822,142 @@ app.use(function (req, res, next) {
 
 app.get('/health', function (req, res) {
   res.status(200).send('ok');
+});
+
+
+// ============================================================
+// IMAGEM (modo Criar Imagem / tool imagecreator)
+// ============================================================
+// Modelo: FLUX.2 [klein] 4B (Black Forest Labs) no NVIDIA Build — o mais
+// rápido da BFL (< 1 s de inferência), ótima qualidade e pouco concorrido.
+// Mesmas regras do worker "image": exige login (Bearer do Firebase) e gasta
+// 1 da cota diária de 20 imagens no supabase-proxy (devolve se falhar).
+// Responde no mesmo formato do worker antigo: { ok, b64_json, mime_type, usage }.
+// Envs opcionais: IMAGE_MODEL_URL, IMAGE_MODEL_NAME, SUPABASE_PROXY_URL.
+
+const IMAGE_MODEL_URL = process.env.IMAGE_MODEL_URL || 'https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.2-klein-4b';
+const IMAGE_MODEL_NAME = process.env.IMAGE_MODEL_NAME || 'black-forest-labs/flux.2-klein-4b';
+const SUPABASE_PROXY_URL = process.env.SUPABASE_PROXY_URL || 'https://supabase-proxy.souootaviano.workers.dev';
+const DAILY_IMAGE_LIMIT = 20;
+// O endpoint hospedado aceita lados de 768 a 1344 (múltiplos de 64).
+const IMAGE_SIDES = [768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344];
+
+function imageSideFrom(n) {
+  const v = Number(n) || 1024;
+  return IMAGE_SIDES.reduce(function (best, s) { return Math.abs(s - v) < Math.abs(best - v) ? s : best; }, 1024);
+}
+
+// Converte "1536x1024" etc. mantendo a proporção dentro dos lados aceitos.
+function imageDimsFrom(size) {
+  const m = /^(\d{3,4})x(\d{3,4})$/.exec(String(size || '').trim());
+  if (!m) return { width: 1024, height: 1024 };
+  const w = Number(m[1]), h = Number(m[2]);
+  if (w === h) return { width: 1024, height: 1024 };
+  return w > h
+    ? { width: 1344, height: imageSideFrom(1344 * h / w) }
+    : { width: imageSideFrom(1344 * w / h), height: 1344 };
+}
+
+async function imageUsageCall(path, authorization, body) {
+  const r = await fetch(SUPABASE_PROXY_URL + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': authorization },
+    body: JSON.stringify(body || {})
+  });
+  const text = await r.text();
+  let payload = {};
+  try { payload = text ? JSON.parse(text) : {}; } catch (e) { payload = { raw: text }; }
+  if (!r.ok || payload.ok === false) throw new Error(payload.error || payload.message || ('supabase-proxy HTTP ' + r.status));
+  return payload && payload.data !== undefined ? payload.data : payload;
+}
+
+async function callNvidiaImage(apiKey, prompt, dims) {
+  const send = function (body) {
+    return fetch(IMAGE_MODEL_URL, {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + apiKey, 'Accept': 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(120000)
+    });
+  };
+  let r = await send({ prompt: prompt, mode: 'Image Generation', width: dims.width, height: dims.height, steps: 4 });
+  // Algumas versões do endpoint só aceitam 1024x1024: tenta de novo quadrado.
+  if (r.status === 422 && (dims.width !== 1024 || dims.height !== 1024)) {
+    r = await send({ prompt: prompt, mode: 'Image Generation', width: 1024, height: 1024, steps: 4 });
+  }
+  const text = await r.text();
+  let data = {};
+  try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { raw: text.slice(0, 500) }; }
+  return { status: r.status, ok: r.ok, data: data };
+}
+
+app.post('/image', async function (req, res) {
+  const apiKey = process.env.NVIDIA_API_KEY;
+  if (!apiKey) return res.status(500).json({ ok: false, error: 'NVIDIA_API_KEY não configurada.' });
+
+  const authorization = String(req.headers.authorization || '');
+  if (!authorization.startsWith('Bearer ')) {
+    return res.status(401).json({ ok: false, error: 'Authentication required.', code: 'AUTH_REQUIRED' });
+  }
+
+  const body = req.body || {};
+  const prompt = String(body.prompt || '').trim();
+  if (!prompt) return res.status(400).json({ ok: false, error: 'prompt is required.' });
+  if (prompt.length > 10000) return res.status(400).json({ ok: false, error: 'prompt is too long.' });
+  const dims = imageDimsFrom(body.size);
+
+  let usage;
+  try {
+    usage = await imageUsageCall('/image-usage/consume', authorization, { limit: DAILY_IMAGE_LIMIT });
+  } catch (e) {
+    return res.status(502).json({ ok: false, error: 'Could not verify image usage.', code: 'USAGE_CHECK_FAILED', message: String(e.message || e) });
+  }
+  if (!usage || !usage.allowed) {
+    return res.status(429).json({
+      ok: false, error: 'IMAGE_DAILY_LIMIT_REACHED', code: 'IMAGE_LIMIT_REACHED',
+      used: Number(usage && usage.used || DAILY_IMAGE_LIMIT), remaining: 0, limit: DAILY_IMAGE_LIMIT,
+      limit_reached: true, reset: { time: '00:00', timezone: 'America/Sao_Paulo' }
+    });
+  }
+
+  const release = function () { return imageUsageCall('/image-usage/release', authorization).catch(function (e) { console.error('[image] release falhou:', e.message); }); };
+
+  let result;
+  try {
+    result = await callNvidiaImage(apiKey, prompt, dims);
+  } catch (e) {
+    await release();
+    return res.status(502).json({ ok: false, error: 'Não consegui falar com a NVIDIA: ' + String(e.message || e), code: 'NVIDIA_NETWORK_ERROR' });
+  }
+
+  const art = result.data && Array.isArray(result.data.artifacts) ? result.data.artifacts[0] : null;
+  if (!result.ok || !art || !art.base64) {
+    await release();
+    if (art && art.finishReason === 'CONTENT_FILTERED') {
+      return res.status(400).json({ ok: false, error: 'A imagem foi bloqueada pelo filtro de conteúdo. Reescreva o pedido.', code: 'CONTENT_FILTERED' });
+    }
+    console.warn('[image] NVIDIA', result.status, JSON.stringify(result.data).slice(0, 400));
+    const status = result.status === 429 ? 429 : 502;
+    return res.status(status).json({ ok: false, error: 'O modelo de imagem falhou (HTTP ' + result.status + ').', code: 'NVIDIA_IMAGE_ERROR', details: result.data });
+  }
+
+  // O FLUX devolve JPEG em base64. Detecta pelo cabeçalho pra mandar o mime certo.
+  const b64 = String(art.base64).replace(/^data:[^,]+,/, '');
+  const mime = b64.startsWith('/9j/') ? 'image/jpeg' : b64.startsWith('iVBOR') ? 'image/png' : b64.startsWith('UklGR') ? 'image/webp' : 'image/jpeg';
+  const remaining = Number(usage.remaining != null ? usage.remaining : 0);
+  return res.status(200).json({
+    ok: true,
+    model: IMAGE_MODEL_NAME,
+    b64_json: b64,
+    mime_type: mime,
+    has_base64: true,
+    image_url: null,
+    width: dims.width,
+    height: dims.height,
+    limit_reached: remaining <= 0,
+    usage: { used: Number(usage.used || 0), remaining: remaining, limit: DAILY_IMAGE_LIMIT, limit_reached: remaining <= 0 },
+    reset: { time: '00:00', timezone: 'America/Sao_Paulo' }
+  });
 });
 
 
