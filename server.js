@@ -1040,7 +1040,13 @@ app.post('/', async function (req, res) {
         'depois de escrever os arquivos chame local_terminal pelo menos uma vez (ex.: dir na pasta do projeto) para conferir/testar. ' +
         'Você também tem local_screenshot (print real da tela do PC). Usar é OPCIONAL e decisão SUA: você escolhe se, quando, o que e onde printar ' +
         '(página em segundo plano, tela, janela ou zoom numa área) para conferir o que quiser; para ver site/jogo que você fez prefira o modo "pagina" ' +
-        '(navegador invisível, não atrapalha o usuário nem depende da aba dele). Nada te obriga a printar; só é obrigatório se o próprio usuário pedir.'
+        '(navegador invisível, não atrapalha o usuário nem depende da aba dele). Nada te obriga a printar; só é obrigatório se o próprio usuário pedir. ' +
+        'Você também tem local_browser: um navegador SEU (fora da tela, não mexe nas abas do usuário) que você controla de verdade — abrir, clicar, ' +
+        'digitar, apertar teclas, rolar, trocar de aba, ler. Use quando quiser testar/usar uma página como uma pessoa (ex.: jogar o jogo que fez). Também é opcional e decisão sua. ' +
+        'Para VER ou USAR um site/HTML use local_browser ou local_screenshot modo "pagina" (segundo plano). NUNCA abra site no navegador do usuário com ' +
+        'local_terminal (start/Start-Process) só para olhar ou printar — atrapalha o usuário e o print pega a aba errada; só abra no navegador dele se ele pedir para ELE ver. ' +
+        'Página em branco = ainda carregando: espere (local_browser acao "esperar") e printe de novo, não desista. Se um site bloquear o local_browser (403/bot/captcha), ' +
+        'use local_screenshot modo "pagina" com a url (janela de navegador comum, em segundo plano).'
       : (hasFakeTerminal
         ? 'TERMINAL: o terminal real do PC não está disponível. Use run_command (terminal simulado dos arquivos do projeto) e nunca diga que rodou algo no PC do usuário.'
         : ''),
