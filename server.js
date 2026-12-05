@@ -1039,7 +1039,8 @@ app.post('/', async function (req, res) {
         'É OBRIGATÓRIO usar local_terminal para listar/ler o projeto, rodar, instalar e testar. Ao criar app, site ou jogo, ' +
         'depois de escrever os arquivos chame local_terminal pelo menos uma vez (ex.: dir na pasta do projeto) para conferir/testar. ' +
         'Você também tem local_screenshot (print real da tela do PC). Usar é OPCIONAL e decisão SUA: você escolhe se, quando, o que e onde printar ' +
-        '(tela, janela ou zoom numa área) para conferir o que quiser. Nada te obriga a printar; só é obrigatório se o próprio usuário pedir.'
+        '(página em segundo plano, tela, janela ou zoom numa área) para conferir o que quiser; para ver site/jogo que você fez prefira o modo "pagina" ' +
+        '(navegador invisível, não atrapalha o usuário nem depende da aba dele). Nada te obriga a printar; só é obrigatório se o próprio usuário pedir.'
       : (hasFakeTerminal
         ? 'TERMINAL: o terminal real do PC não está disponível. Use run_command (terminal simulado dos arquivos do projeto) e nunca diga que rodou algo no PC do usuário.'
         : ''),
