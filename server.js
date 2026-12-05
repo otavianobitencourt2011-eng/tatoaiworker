@@ -992,6 +992,15 @@ app.post('/', async function (req, res) {
 
   const explicitGithubRequest = isExplicitGithubRequest(history);
 
+  // Terminal real (Tato Terminal no PC): o site só manda local_terminal quando ele
+  // está LIGADO (e aí tira o run_command). Sem local_terminal = usar o simulado.
+  const hasRealTerminal = Array.isArray(tools) && tools.some(function (tool) {
+    return tool && tool.function && tool.function.name === 'local_terminal';
+  });
+  const hasFakeTerminal = Array.isArray(tools) && tools.some(function (tool) {
+    return tool && tool.function && tool.function.name === 'run_command';
+  });
+
   if (explicitGithubRequest) {
     console.log('Pedido explícito de GitHub detectado — ferramenta:', hasGithubTool ? 'FORÇADA' : 'INDISPONÍVEL NO REQUEST');
   }
@@ -1025,6 +1034,13 @@ app.post('/', async function (req, res) {
       ? 'LEMBRETE DO MODO CONSTRUTOR: siga o system prompt do Modo Construtor. Verificações (Node.js, ' +
         'test_html_sandbox) são opcionais: use quando ajudarem, sem travar a entrega.'
       : '',
+    hasRealTerminal
+      ? 'TERMINAL REAL LIGADO: o usuário está com o Tato Terminal aberto no PC. O terminal simulado (run_command) NÃO existe agora. ' +
+        'É OBRIGATÓRIO usar local_terminal para listar/ler o projeto, rodar, instalar e testar. Ao criar app, site ou jogo, ' +
+        'depois de escrever os arquivos chame local_terminal pelo menos uma vez (ex.: dir na pasta do projeto) para conferir/testar.'
+      : (hasFakeTerminal
+        ? 'TERMINAL: o terminal real do PC não está disponível. Use run_command (terminal simulado dos arquivos do projeto) e nunca diga que rodou algo no PC do usuário.'
+        : ''),
     explicitGithubRequest && hasGithubTool
       ? 'GITHUB TOOL OVERRIDE: o pedido atual do usuário menciona explicitamente GitHub. ' +
         'É OBRIGATÓRIO chamar a ferramenta github nesta resposta antes de responder. ' +
