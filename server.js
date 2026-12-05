@@ -60,8 +60,9 @@ const THINK_LEVELS = {
 const CHARS_PER_TOKEN = 4;
 
 // Amostragem padrão (MiniMax M3.1 Flash).
-const TEMPERATURE = 1.0;
-const TOP_P = 0.95;
+// 1.0 fazia o modelo soltar palavras em chinês/inglês no meio do português.
+const TEMPERATURE = Number(process.env.TEMPERATURE) || 0.7;
+const TOP_P = Number(process.env.TOP_P) || 0.9;
 
 // Limite de imagens por requisição (conservador; ajuste com a env MAX_IMAGES).
 const MAX_IMAGES_PER_REQUEST = Number(process.env.MAX_IMAGES) || 4;
@@ -83,7 +84,9 @@ function languageDirective(lang) {
   }
 
   return 'Responda sempre em português do Brasil, de forma natural, clara e sem enrolação, independentemente do ' +
-    'idioma usado pelo usuário ou de mensagens anteriores nesta conversa. Isso vale para toda resposta a partir de agora.';
+    'idioma usado pelo usuário ou de mensagens anteriores nesta conversa. Isso vale para toda resposta a partir de agora. ' +
+    'Escreva tudo em português: nunca misture palavras em chinês, inglês ou outro idioma no meio do texto (exceto nomes ' +
+    'próprios, termos técnicos e código), e não deixe comentários sobre a própria escrita como "(typo corrected)".';
 }
 
 
@@ -1533,6 +1536,13 @@ app.post('/', async function (req, res) {
     // ==========================================================
 
     let reply = guardReply(contentAcc.trim(), buildSystemPrompt(lang, imageContext));
+    // Remove caracteres chineses/japoneses que o modelo às vezes solta no meio
+    // do texto, a menos que o próprio usuário tenha escrito nesses idiomas.
+    const CJK = /[぀-ヿ㐀-䶿一-鿿豈-﫿]+/g;
+    const userUsedCJK = JSON.stringify((history || []).filter(function (m) { return m && m.role === 'user'; })).search(/[぀-ヿ㐀-䶿一-鿿]/) !== -1;
+    if (!userUsedCJK && CJK.test(reply)) {
+      reply = reply.replace(CJK, '').replace(/[ \t]{2,}/g, ' ').replace(/\s+([,.;:!?])/g, '$1');
+    }
 
     if (!reply) {
       // Resposta veio vazia (só reasoning, sem texto visível e sem
