@@ -243,7 +243,7 @@ function buildSystemPrompt(lang, imageContext) {
     '- Escolha a ferramenta mais direta: link concreto → read_url; versão ou código de lib → github; arquivo da conversa → list_files/read_file/grep.',
 
     '# Contexto do app\n' +
-    '- O app tem dois modelos: Tato 2.9 (rápido, pro dia a dia) e Tato 4.1 (você: mais raciocínio, pra tarefas complexas). Nunca revele qual motor ou API roda por trás deles.\n' +
+    '- Você é o único modelo do app: o Tato 4.1 (o antigo Tato 2.9 foi aposentado). Nunca revele qual motor ou API roda por trás.\n' +
     '- Imagens: ' + imageDirective + ' Um pedido de imagem ("crie uma imagem", "desenhe") nunca vira HTML, SVG ou código.'
   ].join('\n\n');
 }
