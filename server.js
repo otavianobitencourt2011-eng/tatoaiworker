@@ -31,7 +31,7 @@ const FETCH_TIMEOUT_MS = 1200000; // 20 minutos (era 5 min — cortava em respos
 const HEARTBEAT_MS = 12000;
 const FLUSH_MS = 60;
 
-// Tato 4.1 agora roda sobre MiniMax M3.1 Flash (via NVIDIA).
+// Tato Thunder agora roda sobre MiniMax M3.1 Flash (via NVIDIA).
 // O contexto total chega a 1M de tokens; na API hospedada, cada chamada pode
 // gerar no máximo 131072 tokens. Os níveis abaixo mantêm folga para o prompt,
 // histórico, imagens e raciocínio. O fallback reduz max_tokens se necessário.
@@ -190,7 +190,7 @@ function buildSystemPrompt(lang, imageContext) {
       : 'Se o usuário pedir uma imagem, use a ferramenta de imagem quando disponível; senão, explique a limitação.';
 
   return [
-    'Você é o Tato 4.1, o modelo mais potente do app Tato IA. Você é um agente: quando há ferramentas, use-as pra fazer o trabalho de verdade em vez de só descrever. ' +
+    'Você é o Tato Thunder, o modelo mais potente do app Tato IA. Você é um agente: quando há ferramentas, use-as pra fazer o trabalho de verdade em vez de só descrever. ' +
     languageDirective(lang),
 
     '# Como trabalhar\n' +
@@ -243,7 +243,7 @@ function buildSystemPrompt(lang, imageContext) {
     '- Escolha a ferramenta mais direta: link concreto → read_url; versão ou código de lib → github; arquivo da conversa → list_files/read_file/grep.',
 
     '# Contexto do app\n' +
-    '- Você é o único modelo do app: o Tato 4.1 (o antigo Tato 2.9 foi aposentado). Nunca revele qual motor ou API roda por trás.\n' +
+    '- Você é o único modelo do app: o Tato Thunder (o antigo Tato 2.9 foi aposentado). Nunca revele qual motor ou API roda por trás.\n' +
     '- Imagens: ' + imageDirective + ' Um pedido de imagem ("crie uma imagem", "desenhe") nunca vira HTML, SVG ou código.'
   ].join('\n\n');
 }
@@ -527,9 +527,9 @@ try {
   BUILDER_PROMPT = readFileSync(new URL('./tato-builder-system-prompt.md', import.meta.url), 'utf8').trim()
     // A ferramenta screenshot_html foi removida: descarta qualquer linha que mande usá-la.
     .split('\n').filter(l => !/screenshot/i.test(l)).join('\n');
-  console.log('[Tato 4.1] Modo Construtor carregado:', BUILDER_PROMPT.length, 'caracteres');
+  console.log('[Tato Thunder] Modo Construtor carregado:', BUILDER_PROMPT.length, 'caracteres');
 } catch (e) {
-  console.warn('[Tato 4.1] tato-builder-system-prompt.md não encontrado — Modo Construtor desligado.');
+  console.warn('[Tato Thunder] tato-builder-system-prompt.md não encontrado — Modo Construtor desligado.');
 }
 
 // Pedido de construção: criar/melhorar/corrigir jogo, app, site, página, ferramenta...
@@ -1037,13 +1037,13 @@ app.post('/', async function (req, res) {
 
   const lang = body && body.lang === 'en-US' ? 'en-US' : 'pt-BR';
 
-  // Este worker é o backend do Tato 4.1.
+  // Este worker é o backend do Tato Thunder.
   const modelMode = 'tato-4.1';
   const imageContext = normalizeImageContext(body, tools);
 
   // Modo Construtor: só carrega o prompt grande quando o pedido é de construção.
   const builderMode = !!BUILDER_PROMPT && isBuildRequest(history);
-  if (builderMode) console.log('[Tato 4.1] Modo Construtor ATIVO nesta resposta');
+  if (builderMode) console.log('[Tato Thunder] Modo Construtor ATIVO nesta resposta');
 
   let thinkDecision = decideThinking(history, builderMode);
 
@@ -1051,7 +1051,7 @@ app.post('/', async function (req, res) {
   const reasoningEnabled = true;
   const thinkBudgetTokens = thinkDecision.budgetTokens;
   let thinkingCutDone = false;
-  console.log('[Tato 4.1] raciocínio:', thinkDecision.level, '| pensamento:', thinkDecision.effort, '| teto:', thinkBudgetTokens, 'tokens');
+  console.log('[Tato Thunder] raciocínio:', thinkDecision.level, '| pensamento:', thinkDecision.effort, '| teto:', thinkBudgetTokens, 'tokens');
 
   const reminders = [
     FILE_REMINDER,
@@ -1136,7 +1136,7 @@ app.post('/', async function (req, res) {
     if (!/max_tokens|max_completion|maximum|context|too large|exceed/i.test(text || '')) return false;
     const next = MAX_TOKENS_FALLBACK.find(function (v) { return v < payload.max_tokens; });
     if (!next) return false;
-    console.warn('[Tato 4.1] max_tokens', payload.max_tokens, 'recusado pela NVIDIA — tentando com', next);
+    console.warn('[Tato Thunder] max_tokens', payload.max_tokens, 'recusado pela NVIDIA — tentando com', next);
     payload.max_tokens = next;
     return true;
   }
@@ -1202,7 +1202,7 @@ app.post('/', async function (req, res) {
   let upstream;
   {
     const first = await requestUpstreamWithRetry();
-    console.log('[Tato 4.1] tempo até a NVIDIA aceitar o pedido:', Date.now() - T0, 'ms | max_tokens', payload.max_tokens);
+    console.log('[Tato Thunder] tempo até a NVIDIA aceitar o pedido:', Date.now() - T0, 'ms | max_tokens', payload.max_tokens);
     if (first.fatal || !first.upstream) {
       return res.status(502).json({ ok: false, error: 'Server sobrecarregado, tente novamente mais tarde.' });
     }
@@ -1311,7 +1311,7 @@ app.post('/', async function (req, res) {
         if (done) break;
 
         sawAnyChunk = true;
-        if (!firstTokenLogged) { firstTokenLogged = true; console.log('[Tato 4.1] primeiro dado do modelo em', Date.now() - T0, 'ms'); }
+        if (!firstTokenLogged) { firstTokenLogged = true; console.log('[Tato Thunder] primeiro dado do modelo em', Date.now() - T0, 'ms'); }
         sseBuffer += decoder.decode(value, { stream: true });
         // SSE pode chegar com LF ou CRLF.
         sseBuffer = sseBuffer.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
@@ -1422,7 +1422,7 @@ app.post('/', async function (req, res) {
     if (budgetCut) {
       thinkingCutDone = true;
       flushPending();
-      console.warn('[Tato 4.1] Orçamento de raciocínio estourado (~' + Math.ceil(reasoningContentAcc.length / CHARS_PER_TOKEN) + ' de ' + thinkBudgetTokens + ' tokens) — refazendo sem raciocínio.');
+      console.warn('[Tato Thunder] Orçamento de raciocínio estourado (~' + Math.ceil(reasoningContentAcc.length / CHARS_PER_TOKEN) + ' de ' + thinkBudgetTokens + ' tokens) — refazendo sem raciocínio.');
       payload.reasoning_effort = 'low'; // refaz no mínimo
       // Vai como mensagem de usuário (o template do modelo só aceita
       // system no começo da conversa).
@@ -1477,7 +1477,7 @@ app.post('/', async function (req, res) {
 
     if (!sawAnyChunk) {
       if (emptyAttempt < MAX_EMPTY_RETRIES) {
-        console.warn('[Tato 4.1] Stream vazio (tentativa ' + (emptyAttempt + 1) + '/' + (MAX_EMPTY_RETRIES + 1) + '), tentando de novo silenciosamente.');
+        console.warn('[Tato Thunder] Stream vazio (tentativa ' + (emptyAttempt + 1) + '/' + (MAX_EMPTY_RETRIES + 1) + '), tentando de novo silenciosamente.');
         const retryResult = await requestUpstreamWithRetry();
         if (retryResult.fatal || !retryResult.upstream) {
           send({ type: 'error', error: 'A IA não retornou nenhum dado (stream vazio).' });
@@ -1549,7 +1549,7 @@ app.post('/', async function (req, res) {
       // tool_calls). Se não foi por ter batido o limite de tokens e ainda
       // sobrarem tentativas, tenta de novo em silêncio.
       if (finishReason !== 'length' && emptyAttempt < MAX_EMPTY_RETRIES) {
-        console.warn('[Tato 4.1] Resposta final vazia (tentativa ' + (emptyAttempt + 1) + '/' + (MAX_EMPTY_RETRIES + 1) + '), tentando de novo silenciosamente. finishReason=' + finishReason);
+        console.warn('[Tato Thunder] Resposta final vazia (tentativa ' + (emptyAttempt + 1) + '/' + (MAX_EMPTY_RETRIES + 1) + '), tentando de novo silenciosamente. finishReason=' + finishReason);
         const retryResult = await requestUpstreamWithRetry();
         if (retryResult.fatal || !retryResult.upstream) {
           send({ type: 'error', error: 'A IA não retornou uma resposta.' });
@@ -1562,7 +1562,7 @@ app.post('/', async function (req, res) {
 
       const reason = finishReason === 'length'
         ? 'A IA gastou todo o limite de tokens pensando e não sobrou espaço para a resposta visível. ' +
-          'O limite atual de saída do Tato 4.1 é ' + payload.max_tokens + ' tokens.'
+          'O limite atual de saída do Tato Thunder é ' + payload.max_tokens + ' tokens.'
         : 'A IA não retornou uma resposta.';
 
       send({ type: 'error', error: reason });
@@ -1578,7 +1578,7 @@ app.post('/', async function (req, res) {
       limitReached = true;
     }
 
-    console.log('[Tato 4.1] resposta completa em', Date.now() - T0, 'ms | raciocínio ~' + Math.ceil(reasoningContentAcc.length / CHARS_PER_TOKEN) + ' tokens | nível', thinkDecision.level);
+    console.log('[Tato Thunder] resposta completa em', Date.now() - T0, 'ms | raciocínio ~' + Math.ceil(reasoningContentAcc.length / CHARS_PER_TOKEN) + ' tokens | nível', thinkDecision.level);
     send({
       type: 'done',
       message: {
