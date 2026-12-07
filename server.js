@@ -806,7 +806,7 @@ function buildThinkingReminder(lang, decision) {
         '(3) Root cause: for bugs, explain to yourself WHY it fails before touching anything; fix the cause, not the symptom. ' +
         '(4) Plan: list every place that must change together (functions, CSS, HTML, callers, names) and the edge cases (empty, null, mobile, first run). ' +
         '(5) Execute in one coherent pass (tatoEOF for several edits). ' +
-        '(6) Verify: check the edit result, run/test when possible (test_html_sandbox, execute_code) and fix what the result shows. ' +
+        '(6) Verify: check the edit result, run/test when possible (test_html_sandbox) and fix what the result shows. ' +
         'For a reported interaction bug (drag, click, typing): REPRODUCE it first with test_html_sandbox + passos (count/read before and after), fix it, then run the SAME passos again to prove it changed. ' +
         'Do not stop at a partial or "should work" solution, and do not reopen decisions without a new fact.';
     }
@@ -820,7 +820,7 @@ function buildThinkingReminder(lang, decision) {
       '(3) Causa: em bug, explique pra si mesmo POR QUE falha antes de mexer; corrija a causa, não o sintoma. ' +
       '(4) Planeje: liste tudo que precisa mudar junto (funções, CSS, HTML, chamadas, nomes) e os casos de borda (vazio, null, celular, primeira execução). ' +
       '(5) Execute numa passada coerente (tatoEOF pra várias edições). ' +
-      '(6) Confira: veja o resultado da edição, rode/teste quando der (test_html_sandbox, execute_code) e corrija o que aparecer. ' +
+      '(6) Confira: veja o resultado da edição, rode/teste quando der (test_html_sandbox) e corrija o que aparecer. ' +
       'Bug de interação relatado (arrastar, clicar, digitar): REPRODUZA antes com test_html_sandbox + passos (contar/ler antes e depois), corrija, e rode os MESMOS passos de novo para provar que mudou. ' +
       'Não pare numa solução parcial ou que "deve funcionar", e não reabra decisões sem um fato novo.';
   }
