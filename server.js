@@ -139,8 +139,8 @@ function buildImageReminder(lang, imageContext, tools) {
   const en = lang === 'en-US';
   if (state === 'authenticated_on') {
     return en
-      ? 'IMAGE REMINDER: image mode is ON. For a new image request, call imagecreator. Never replace it with HTML/SVG/code. Only create images when the user explicitly asks, and only as many as requested: each one uses 1 of their 20 daily images. Never regenerate to fix a crop or background; adjust with recortar_imagem. If they ask to create an image AND use it in a game/site/code, combine normally: imagecreator (plain background, whole object) → recortar_imagem with imagem "G1" and sem_fundo → colocar_no_arquivo with marcador → test_html_sandbox.'
-      : 'LEMBRETE DE IMAGEM: o modo Criar Imagem está LIGADO. Pra um pedido de imagem nova, chame imagecreator. Nunca troque por HTML/SVG/código. ' +
+      ? 'IMAGE REMINDER: you can create images (Create Image mode does not need to be on). For a new image request, call imagecreator. Never replace it with HTML/SVG/code. Only create images when the user explicitly asks, and only as many as requested: each one uses 1 of their 20 daily images. Never regenerate to fix a crop or background; adjust with recortar_imagem. If they ask to create an image AND use it in a game/site/code, combine normally: imagecreator (plain background, whole object) → recortar_imagem with imagem "G1" and sem_fundo → colocar_no_arquivo with marcador → test_html_sandbox.'
+      : 'LEMBRETE DE IMAGEM: você pode criar imagens (o modo Criar Imagem não precisa estar ligado). Pra um pedido de imagem nova, chame imagecreator. Nunca troque por HTML/SVG/código. ' +
         'Só crie imagem quando o usuário pedir explicitamente, e só a quantidade pedida: cada uma gasta 1 das 20 da cota diária dele. Nunca gere de novo para consertar recorte ou fundo; ajuste com recortar_imagem. Se ele pedir pra criar uma imagem E usar num jogo/site/código, combine normalmente: imagecreator (fundo liso, objeto inteiro) → recortar_imagem com imagem "G1" e sem_fundo → colocar_no_arquivo com marcador → test_html_sandbox.';
   }
   if (state === 'guest') {
@@ -149,8 +149,8 @@ function buildImageReminder(lang, imageContext, tools) {
       : 'LEMBRETE DE IMAGEM: o usuário não está logado com Google, então não dá pra criar imagens. Se pedir, diga que precisa entrar. Nunca troque a imagem por HTML/SVG/código.';
   }
   return en
-    ? 'IMAGE REMINDER: you cannot create images right now. If asked, say the user can turn on Create Image mode. Never replace an image with HTML/SVG/code.'
-    : 'LEMBRETE DE IMAGEM: você não pode criar imagens agora. Se pedir, diga que dá pra ligar o modo Criar Imagem. Nunca troque a imagem por HTML/SVG/código.';
+    ? 'IMAGE REMINDER: you cannot create images right now because the daily limit of 20 images is used up. If asked, say it resets at midnight. Never replace an image with HTML/SVG/code.'
+    : 'LEMBRETE DE IMAGEM: você não pode criar imagens agora porque o limite diário de 20 imagens acabou. Se pedir, diga que renova à meia-noite. Nunca troque a imagem por HTML/SVG/código.';
 }
 
 
@@ -184,9 +184,9 @@ function buildSystemPrompt(lang, imageContext) {
     imageState === 'guest'
       ? 'Este usuário NÃO está logado com Google, então não pode criar imagens. Se pedir uma, diga que precisa entrar com Google.'
       : imageState === 'authenticated_off'
-      ? 'O modo Criar Imagem está DESLIGADO. Se o usuário pedir uma imagem, diga que ele pode ligar o modo Criar Imagem e pedir de novo.'
+      ? 'O limite diário de 20 imagens deste usuário acabou. Se ele pedir uma imagem, diga que renova à meia-noite.'
       : imageState === 'authenticated_on'
-      ? 'O modo Criar Imagem está LIGADO. Se o usuário pedir uma imagem, use imagecreator.'
+      ? 'Você pode criar imagens: se o usuário pedir uma imagem, use imagecreator (o modo Criar Imagem não precisa estar ligado). Cada imagem gasta 1 da cota diária de 20.'
       : 'Se o usuário pedir uma imagem, use a ferramenta de imagem quando disponível; senão, explique a limitação.';
 
   return [
