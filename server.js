@@ -382,6 +382,32 @@ function normalizeVisionContent(content) {
   return normalized;
 }
 
+// Trava de segurança do tamanho do histórico (o site já limita o contexto).
+// Se passar do teto, descarta as mensagens mais ANTIGAS que não são de
+// sistema, sem deixar uma resposta de ferramenta órfã no começo.
+const MAX_HISTORY_CHARS = Number(process.env.MAX_HISTORY_CHARS) || 2400000;
+function historyItemChars(m) {
+  try { return JSON.stringify(m).length; } catch (_) { return 0; }
+}
+function keepWithinHistoryBudget(all) {
+  const list = Array.isArray(all) ? all.filter(Boolean) : [];
+  let total = list.reduce(function (s, m) { return s + historyItemChars(m); }, 0);
+  const drop = new Set();
+  if (total > MAX_HISTORY_CHARS) {
+    for (let i = 0; i < list.length && total > MAX_HISTORY_CHARS; i++) {
+      if (list[i].role === 'system') continue;
+      drop.add(list[i]); total -= historyItemChars(list[i]);
+    }
+    // Não começa com 'tool' sem o pedido dele.
+    for (let i = 0; i < list.length; i++) {
+      if (drop.has(list[i]) || list[i].role === 'system') continue;
+      if (list[i].role === 'tool') { drop.add(list[i]); continue; }
+      break;
+    }
+  }
+  return function (m) { return !drop.has(m); };
+}
+
 function normalizeHistory(incoming) {
   if (!Array.isArray(incoming)) return [];
 
@@ -411,7 +437,9 @@ function normalizeHistory(incoming) {
 
       return false;
     })
-    .slice(-60)
+    // Sem corte fixo de "últimas 60": o site controla o contexto da conversa
+    // (500k logado / 100k visitante). Aqui só uma trava de segurança por tamanho.
+    .filter(keepWithinHistoryBudget(incoming))
     .map(function (m) {
       if (m.role === 'tool') {
         return { role: 'tool', tool_call_id: m.tool_call_id, content: m.content };
