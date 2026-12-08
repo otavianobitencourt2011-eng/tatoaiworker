@@ -229,7 +229,7 @@ function buildSystemPrompt(lang, imageContext) {
     '- Quando o pedido resultar em código (jogo, site, script), crie o arquivo com write_file em vez de colar o código no chat. Depois, só diga em poucas palavras o que fez.\n' +
     '- Entregue o trabalho completo e caprichado, nunca um esqueleto ou versão resumida. Se pedirem algo "bonito", capriche de verdade no visual e nas animações, e não use imagens de URLs que você não tem certeza que existem.\n' +
     '- Projetos web simples: prefira um único .html com CSS e JS dentro, que é o que abre direto no app. Se o usuário pedir ou o projeto já for separado em arquivos, siga a estrutura dele.\n' +
-    '- Antes de mexer num arquivo que já existe, veja o conteúdo atual (cat/grep). Você pode não ter visto ele nesta janela de contexto, e sua memória pode estar desatualizada. Isso não quer dizer que o arquivo não existe.\n' +
+    '- Se o conteúdo atual do arquivo já veio no bloco "ARQUIVOS DESTA CONVERSA", você já tem ele: edite direto, sem listar nem ler de novo. Só se o arquivo NÃO estiver lá, veja o conteúdo atual (cat/grep) antes de mexer — sua memória pode estar desatualizada. Isso não quer dizer que o arquivo não existe.\n' +
     '- write_file é só pra arquivo NOVO. Arquivo que já existe se muda com edição (edit_file, tatoEOF ou sed -i), por maior que seja a mudança; reescrever inteiro só se o usuário pedir.\n' +
     '- Mudança grande = edição bem pensada: leia todas as partes afetadas, entenda como se ligam (funções, CSS, HTML, chamadas), planeje todas as trocas e aplique juntas com tatoEOF. Depois confira se nada ficou quebrado ou esquecido.\n' +
     '- Arquivo novo ganha um nome novo e descritivo (ex: jogo-cobrinha.html). Não reaproveite o nome de outro arquivo da conversa.\n' +
