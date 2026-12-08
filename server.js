@@ -51,7 +51,9 @@ const MAX_TOKENS_FALLBACK = [65536, 32768, 16384, 8192];
 // Variável opcional no Render: THINKING_MODE = auto (padrão) | none | low | medium | max
 const THINKING_MODE = String(process.env.THINKING_MODE || 'auto').toLowerCase();
 const THINK_LEVELS = {
-  none:   { effort: 'none', budget: Number(process.env.THINK_BUDGET_NONE_TOKENS)   || 2000,  maxOut: 8192 },
+  // none: sem raciocínio, mas saída grande — "continua"/mensagem curta também
+  // pode precisar escrever um arquivo inteiro (8192 cortava jogos no meio).
+  none:   { effort: 'none', budget: Number(process.env.THINK_BUDGET_NONE_TOKENS)   || 2000,  maxOut: 131072 },
   low:    { effort: 'low',  budget: Number(process.env.THINK_BUDGET_LOW_TOKENS)    || 10000, maxOut: 24576 },
   medium: { effort: 'high', budget: Number(process.env.THINK_BUDGET_MEDIUM_TOKENS) || 20000, maxOut: 40960 },
   max:    { effort: 'high', budget: Number(process.env.THINK_BUDGET_MAX_TOKENS)    || 50000, maxOut: 81920 }
@@ -1074,6 +1076,12 @@ app.post('/', async function (req, res) {
   if (builderMode) console.log('[Tato Thunder] Modo Construtor ATIVO nesta resposta');
 
   let thinkDecision = decideThinking(history, builderMode);
+  // MODO RÁPIDO (botão no site): sem raciocínio (none) em toda chamada e
+  // saída de até 128k. Desligado, volta a escolha automática acima.
+  const fastMode = !!(body && body.fast_mode);
+  if (fastMode) {
+    thinkDecision = { level: 'none', effort: 'none', budgetTokens: THINK_LEVELS.none.budget, maxOut: 131072, code: !!thinkDecision.code, fast: true };
+  }
 
   // O parser monitora o raciocínio separado; no nível none, a API não deve emitir tokens de raciocínio.
   const reasoningEnabled = true;
