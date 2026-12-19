@@ -1215,6 +1215,45 @@ app.post('/', async function (req, res) {
     return true;
   }
 
+  // Erro da NVIDIA em texto legível (status + motivo), em vez de um genérico
+  // "Server sobrecarregado" que escondia a causa real (ex.: imagem recusada).
+  function upstreamErrorText(r) {
+    if (!r || !r.status) return 'Não consegui falar com a IA (' + activeModel + '): erro de rede. Tente de novo.';
+    let detail = String(r.text || '');
+    try { const j = JSON.parse(detail); detail = (j && (j.detail || (j.error && (j.error.message || j.error)) || j.message)) || detail; } catch (_) {}
+    if (typeof detail !== 'string') detail = JSON.stringify(detail);
+    detail = detail.replace(/\s+/g, ' ').trim().slice(0, 300);
+    const busy = r.status === 429 || r.status === 502 || r.status === 503;
+    return (busy ? 'A IA (' + activeModel + ') está sobrecarregada agora (HTTP ' + r.status + '). Tente de novo em instantes.'
+                 : 'A IA (' + activeModel + ') recusou o pedido (HTTP ' + r.status + ')') + (detail ? ': ' + detail : '.');
+  }
+
+  // Plano B para imagens: alguns modelos (ex.: Qwen4 na NVIDIA, com inspeção de
+  // mídia) recusam o pedido inteiro por causa de uma imagem — tipicamente a folha
+  // de quadros do tato-stills, anexada no meio do trabalho. Em vez de derrubar a
+  // resposta, troca TODAS as imagens por um aviso em texto e tenta de novo (1 vez).
+  let imagesStripped = false;
+  function maybeStripImages(status, text) {
+    if (imagesStripped || (status !== 400 && status !== 413 && status !== 415 && status !== 422 && status !== 500)) return false;
+    let count = 0;
+    payload.messages.forEach(function (m) {
+      if (!m || !Array.isArray(m.content)) return;
+      const hadImage = m.content.some(function (p) { return p && p.type === 'image_url'; });
+      if (!hadImage) return;
+      const kept = m.content.filter(function (p) { return !(p && p.type === 'image_url'); });
+      const removed = m.content.length - kept.length;
+      count += removed;
+      kept.push({ type: 'text', text: lang === 'en-US'
+        ? '[' + removed + ' image(s) were attached here but the model could not receive them. Rely on the text results of the tools (and say you could not look at the image if that matters).]'
+        : '[' + removed + ' imagem(ns) estava(m) anexada(s) aqui, mas o modelo não conseguiu recebê-la(s). Siga pelos resultados em texto das ferramentas (e diga que não conseguiu ver a imagem, se isso importar).]' });
+      m.content = kept;
+    });
+    if (!count) return false;
+    imagesStripped = true;
+    console.warn('[Tato Thunder] NVIDIA recusou o pedido com imagem (HTTP ' + status + ': ' + String(text || '').slice(0, 200) + ') — tentando de novo sem ' + count + ' imagem(ns).');
+    return true;
+  }
+
   // Extraído pra função porque pode ser chamado mais de uma vez:
   // uma vez antes de abrir o SSE pro cliente, e de novo (silenciosamente)
   // se uma tentativa terminar em "resposta vazia" ou estourar o orçamento
@@ -1245,6 +1284,7 @@ app.post('/', async function (req, res) {
         if (!isRetryable) {
           lastErrText = await upstream.text().catch(function () { return ''; });
           if (maybeLowerMaxTokens(upstream.status, lastErrText)) { attempt--; continue; }
+          if (maybeStripImages(upstream.status, lastErrText)) { attempt--; continue; }
           break;
         }
         if (isLastAttempt) {
@@ -1278,7 +1318,7 @@ app.post('/', async function (req, res) {
     const first = await requestUpstreamWithRetry();
     console.log('[Tato Thunder] tempo até a NVIDIA aceitar o pedido:', Date.now() - T0, 'ms | max_tokens', payload.max_tokens);
     if (first.fatal || !first.upstream) {
-      return res.status(502).json({ ok: false, error: 'Server sobrecarregado, tente novamente mais tarde.' });
+      return res.status(502).json({ ok: false, error: upstreamErrorText(first), model: activeModel, nvidia_status: first.status || null });
     }
     upstream = first.upstream;
   }
@@ -1523,7 +1563,7 @@ app.post('/', async function (req, res) {
       });
       const cutRetry = await requestUpstreamWithRetry();
       if (cutRetry.fatal || !cutRetry.upstream) {
-        send({ type: 'error', error: 'Server sobrecarregado, tente novamente mais tarde.' });
+        send({ type: 'error', error: upstreamErrorText(cutRetry) });
         finish();
         return;
       }
@@ -1617,80 +1657,4 @@ app.post('/', async function (req, res) {
     // do texto, a menos que o próprio usuário tenha escrito nesses idiomas.
     const CJK = /[぀-ヿ㐀-䶿一-鿿豈-﫿]+/g;
     const userUsedCJK = JSON.stringify((history || []).filter(function (m) { return m && m.role === 'user'; })).search(/[぀-ヿ㐀-䶿一-鿿]/) !== -1;
-    if (!userUsedCJK && CJK.test(reply)) {
-      reply = reply.replace(CJK, '').replace(/[ \t]{2,}/g, ' ').replace(/\s+([,.;:!?])/g, '$1');
-    }
-
-    if (!reply) {
-      // Resposta veio vazia (só reasoning, sem texto visível e sem
-      // tool_calls). Se não foi por ter batido o limite de tokens e ainda
-      // sobrarem tentativas, tenta de novo em silêncio.
-      if (finishReason !== 'length' && emptyAttempt < MAX_EMPTY_RETRIES) {
-        console.warn('[Tato Thunder] Resposta final vazia (tentativa ' + (emptyAttempt + 1) + '/' + (MAX_EMPTY_RETRIES + 1) + '), tentando de novo silenciosamente. finishReason=' + finishReason);
-        const retryResult = await requestUpstreamWithRetry();
-        if (retryResult.fatal || !retryResult.upstream) {
-          send({ type: 'error', error: 'A IA não retornou uma resposta.' });
-          finish();
-          return;
-        }
-        upstream = retryResult.upstream;
-        continue;
-      }
-
-      const reason = finishReason === 'length'
-        ? 'A IA gastou todo o limite de tokens pensando e não sobrou espaço para a resposta visível. ' +
-          'O limite atual de saída do Tato Thunder é ' + payload.max_tokens + ' tokens.'
-        : 'A IA não retornou uma resposta.';
-
-      send({ type: 'error', error: reason });
-      finish();
-      return;
-    }
-
-    let limitReached = false;
-
-    if (finishReason === 'length') {
-      const trimmed = trimToSafeBoundary(reply);
-      if (trimmed) reply = trimmed;
-      limitReached = true;
-    }
-
-    console.log('[Tato Thunder] resposta completa em', Date.now() - T0, 'ms | raciocínio ~' + Math.ceil(reasoningContentAcc.length / CHARS_PER_TOKEN) + ' tokens | nível', thinkDecision.level);
-    send({
-      type: 'done',
-      message: {
-        role: 'assistant',
-        content: reply,
-        ...(reasoningContentAcc ? { reasoning_content: reasoningContentAcc } : {})
-      },
-      limitReached: limitReached,
-      modelMode: modelMode,
-      reasoningCheckpoint: false
-    });
-
-    finish();
-    return;
-  }
-});
-
-
-
-
-// ============================================================
-// START
-// ============================================================
-
-const PORT = Number(process.env.PORT) || 10000;
-const HOST = '0.0.0.0';
-
-// Render fica na frente do Node com um proxy HTTP.
-// Mantemos conexões longas para o streaming SSE da IA.
-const httpServer = app.listen(PORT, HOST, function () {
-  console.log('Tato server rodando em http://' + HOST + ':' + PORT + ' — modelo ' + MODEL + ' | rápido: ' + FAST_MODEL + ' (sem raciocínio)');
-});
-
-// Evita que o próprio Node encerre conexões longas antes do streaming terminar.
-httpServer.keepAliveTimeout = 120000;
-httpServer.headersTimeout = 125000;
-httpServer.requestTimeout = 0;
-httpServer.timeout = 0;
+    if (!
