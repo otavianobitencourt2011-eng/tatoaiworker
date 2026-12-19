@@ -21,9 +21,30 @@ import { readFileSync } from 'fs';
 
 const NVIDIA_ENDPOINT = process.env.NVIDIA_ENDPOINT || 'https://integrate.api.nvidia.com/v1/chat/completions';
 // ID oficial no NVIDIA Build (env MODEL_ID troca, se precisar).
-const MODEL = process.env.MODEL_ID || 'minimaxai/minimax-m3.1-flash';
-// O MiniMax M3.1 Flash enxerga imagens: a verificação de banner usa o mesmo modelo.
+// Modelo principal: StepFun Step 5 Preview (texto + imagem + ferramentas, contexto 1M).
+const MODEL = process.env.MODEL_ID || 'stepfun-ai/step-5-preview';
+// MODO RÁPIDO (botão no site): Qwen4-35B-A3B com o raciocínio DESLIGADO.
+// Ele não aceita reasoning_effort "none": desliga via chat_template_kwargs.enable_thinking=false.
+const FAST_MODEL = process.env.FAST_MODEL_ID || 'qwen/qwen4-35b-a3b';
+// Os dois modelos enxergam imagens: a verificação de banner usa o principal.
 const VISION_MODEL = process.env.VISION_MODEL || MODEL;
+
+// ---- PERFIS DE MODELO ----
+// Cada modelo controla o raciocínio de um jeito diferente na NVIDIA:
+//   effort : reasoning_effort none | low | high           (MiniMax M3.1 Flash)
+//   toggle : chat_template_kwargs.enable_thinking on/off  (Qwen4-35B-A3B — sem níveis)
+//   always : sempre raciocina, não aceita desligar         (Step 5 Preview — enable_thinking só aceita true)
+// maxImages: limite do modelo por requisição; tempMax: teto aceito pela API.
+// O teto de pensamento continua sendo aplicado localmente (corte + refazer sem
+// deliberar de novo); no "always" o refazer não muda parâmetro, só a instrução.
+const MODEL_PROFILES = {
+  'stepfun-ai/step-5-preview':    { reasoning: 'always', maxImages: 8, tempMax: 2 },
+  'qwen/qwen4-35b-a3b':           { reasoning: 'toggle', maxImages: 8, tempMax: 1 },
+  'minimaxai/minimax-m3.1-flash': { reasoning: 'effort', maxImages: 8, tempMax: 2 }
+};
+function modelProfile(id) {
+  return MODEL_PROFILES[id] || { reasoning: 'effort', maxImages: 8, tempMax: 2 };
+}
 
 // Rodando no Render (sem limite de CPU time por request), dá pra usar
 // um timeout bem mais folgado do que dava no Cloudflare Free.
@@ -804,12 +825,24 @@ function decideThinking(history, builderMode) {
 }
 
 
-// A API aceita apenas none | low | high em reasoning_effort.
-// A conversão explícita impede que o nível interno "medium" gere erro 400.
-function reasoningParams(decision) {
+// Parâmetros de raciocínio conforme o perfil do modelo (ver MODEL_PROFILES).
+//   effort : none | low | high (a conversão impede que "medium" gere erro 400)
+//   toggle : liga/desliga — none desliga, qualquer outro nível liga
+//   always : nada a enviar (mandar enable_thinking=false não para o raciocínio)
+function reasoningParams(decision, modelId) {
   const level = decision && decision.level;
+  const kind = modelProfile(modelId).reasoning;
+  if (kind === 'always') return {};
+  if (kind === 'toggle') return { chat_template_kwargs: { enable_thinking: level !== 'none' } };
   const effort = level === 'none' ? 'none' : level === 'low' ? 'low' : 'high';
   return { reasoning_effort: effort };
+}
+// Versão "mínima" usada quando o teto de pensamento estoura e a chamada é refeita.
+function minimalReasoningParams(modelId) {
+  const kind = modelProfile(modelId).reasoning;
+  if (kind === 'always') return {};
+  if (kind === 'toggle') return { chat_template_kwargs: { enable_thinking: false } };
+  return { reasoning_effort: 'low' };
 }
 
 // Pedidos de CRIAR/REDESENHAR interface: jogo, site, app, tela, design.
@@ -1125,8 +1158,13 @@ app.post('/', async function (req, res) {
       : ''
   ];
 
+  // Modo rápido troca de modelo (Qwen4 sem raciocínio); o normal usa o principal (Step 5).
+  const activeModel = fastMode ? FAST_MODEL : MODEL;
+  const activeProfile = modelProfile(activeModel);
+  console.log('[Tato Thunder] modelo:', activeModel, '| controle de raciocínio:', activeProfile.reasoning);
+
   const payload = {
-    model: MODEL,
+    model: activeModel,
     messages: buildMessages(
       buildSystemPrompt(lang, imageContext) + (builderMode ? '\n\n' + BUILDER_PROMPT : ''),
       history,
@@ -1136,10 +1174,10 @@ app.post('/', async function (req, res) {
     // endpoint recusar). O corpo JSON aceita até 35 MB para mensagens
     // multimodais com imagens Base64 e histórico textual.
     max_tokens: thinkDecision.maxOut || MAX_TOKENS_STANDARD,
-    temperature: TEMPERATURE,
+    temperature: Math.min(TEMPERATURE, activeProfile.tempMax),
     top_p: TOP_P,
-    // Nível de raciocínio aceito pelo modelo.
-    ...reasoningParams(thinkDecision),
+    // Raciocínio no formato que ESTE modelo aceita (ver MODEL_PROFILES).
+    ...reasoningParams(thinkDecision, activeModel),
     stream: true
   };
 
@@ -1459,7 +1497,10 @@ app.post('/', async function (req, res) {
       thinkingCutDone = true;
       flushPending();
       console.warn('[Tato Thunder] Orçamento de raciocínio estourado (~' + Math.ceil(reasoningContentAcc.length / CHARS_PER_TOKEN) + ' de ' + thinkBudgetTokens + ' tokens) — refazendo sem raciocínio.');
-      payload.reasoning_effort = 'low'; // refaz no mínimo
+      // Refaz no mínimo que o modelo aceita (Step 5 não desliga: vale só a instrução abaixo).
+      delete payload.reasoning_effort;
+      delete payload.chat_template_kwargs;
+      Object.assign(payload, minimalReasoningParams(activeModel));
       // Vai como mensagem de usuário (o template do modelo só aceita
       // system no começo da conversa).
       // Leva junto o raciocínio já feito: a resposta refeita parte dele, sem pensar de novo.
@@ -1645,7 +1686,7 @@ const HOST = '0.0.0.0';
 // Render fica na frente do Node com um proxy HTTP.
 // Mantemos conexões longas para o streaming SSE da IA.
 const httpServer = app.listen(PORT, HOST, function () {
-  console.log('Tato server rodando em http://' + HOST + ':' + PORT + ' — modelo ' + MODEL);
+  console.log('Tato server rodando em http://' + HOST + ':' + PORT + ' — modelo ' + MODEL + ' | rápido: ' + FAST_MODEL + ' (sem raciocínio)');
 });
 
 // Evita que o próprio Node encerre conexões longas antes do streaming terminar.
